@@ -1,7 +1,6 @@
 {
     "extName": { "message": "SNS Media Downloader" },
     "extDesc": { "message": "Download images and videos from individual X (Twitter), Bluesky, Poipiku, Privatter, Privatter+, Skeb and Niconico Seiga posts." },
-    "actionTitle": { "message": "Filename settings" },
     "labelFile": { "message": "Filename" },
     "placeholderList": { "message": "Placeholder list" },
     "labelConflict": { "message": "If a file exists" },
@@ -25,7 +24,9 @@
     "counterPending": { "message": "Pending" },
     "counterDone": { "message": "Done" },
     "counterFailed": { "message": "Failed" },
+    "counterClose": { "message": "Close" },
     "titleSaved": { "message": "$1 (saved)" },
+    "titleFailed": { "message": "$1 (failed — click to retry)" },
     "btnMainTitle": { "message": "Save media" },
     "btnItemTitle": { "message": "Save item $1 only" },
     "grpPost": { "message": "Author & post" },

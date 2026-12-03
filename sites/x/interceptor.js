@@ -39,6 +39,12 @@
     const MEDIA_HINT = '"media_url_https"';
 
     /**
+     * 動画・GIF のサムネイルが pbs.twimg.com/media/{名前}.jpg の形のときの、名前の部分。
+     * 2026 年ごろから、新しい動画のサムネイルは静止画と同じこの形で配信されています。
+     */
+    const THUMB_NAME = /^https:\/\/pbs\.twimg\.com\/media\/([\w-]{1,40})(?:[.?]|$)/;
+
+    /**
      * 監視対象（X の API）の URL か。
      *
      * @param {string} url
@@ -121,10 +127,16 @@
             const list = raw.map(toMedia);
             if (list.some(Boolean)) found[id] = list;
 
-            // 動画はメディア ID でも引けるようにします。サムネイル URL に同じ ID が入っているので、
-            // 投稿 ID が分からない場面でも content.js が動画を特定できます。
+            // 動画・GIF は、画面の <video poster> からも引けるようにします。投稿 ID が分からない場面でも、
+            // content.js が動画を特定できるようにするためです。サムネイルの URL は 2 種類あります。
+            //   古い形 … pbs.twimg.com/amplify_video_thumb/{メディア ID}/img/…  → "v" + メディア ID で引く
+            //   新しい形 … pbs.twimg.com/media/{名前}.jpg（2026 年ごろから） → "m" + 名前で引く
+            // 新しい形にはメディア ID が入っていないので、サムネイルの名前そのものを鍵にします。
             raw.forEach((m, i) => {
-                if (list[i] && list[i].kind !== "photo" && typeof m.id_str === "string") found[`v${m.id_str}`] = [list[i]];
+                if (!list[i] || list[i].kind === "photo") return;
+                if (typeof m.id_str === "string") found[`v${m.id_str}`] = [list[i]];
+                const thumb = THUMB_NAME.exec(m.media_url_https ?? "")?.[1];
+                if (thumb) found[`m${thumb}`] = [list[i]];
             });
         }
 

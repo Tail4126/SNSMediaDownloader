@@ -64,7 +64,8 @@ policy, exactly as your bookmarks do.
 
 #### 1.2 Kept until you close the browser
 
-To show which media you've already saved — the green check marks on the buttons — and to stop a
+To show which media you've already saved — the green check marks on the buttons — or failed to save
+(the red marks), and to stop a
 like from saving the same files again, the Extension keeps one small record:
 
 | Item | Example | Why |
@@ -72,6 +73,7 @@ like from saving the same files again, the Extension keeps one small record:
 | Site and post ID | `x:1234567890123456789` (or `bluesky:…`, `poipiku:<postId>`, `privatter:i<postId>`, `privatterplus:<postId>`, `skeb:<creator>/<work number>`, `niconico:im<number>` / `niconico:mg<number>`) | To recognise the post wherever it appears |
 | How many media items the post has | `4` | To tell "all saved" from "some saved" |
 | Which of those items were saved | `0, 2` (the 1st and 3rd) | To mark each item's button |
+| Which items failed to save | `1` (the 2nd) | To mark a failed item's button in red, until it is saved |
 
 That's the whole record. It holds no filenames, no URLs, no account names, no post text, no dates or
 times, and nothing that says whether a save came from a button or from a like.
@@ -358,7 +360,7 @@ Bluesky では、まともなファイル名を作るためのメタ情報を、
 
 #### 1.2 ブラウザを閉じるまで保持するもの
 
-保存済みのメディアを示す（ボタンを緑のチェックマークにする）ため、また、いいねで同じファイルを
+保存済み・保存に失敗したメディアを示す（ボタンを緑のチェックマーク・赤い印にする）ため、また、いいねで同じファイルを
 保存し直さないために、本拡張機能は小さな記録を 1 つだけ持ちます。
 
 | 内容 | 例 | 理由 |
@@ -366,6 +368,7 @@ Bluesky では、まともなファイル名を作るためのメタ情報を、
 | サイトと投稿 ID | `x:1234567890123456789`（または `bluesky:…`、`poipiku:<投稿 ID>`、`privatter:i<投稿 ID>`、`privatterplus:<記事 ID>`、`skeb:<クリエイター>/<作品番号>`、`niconico:im<番号>` / `niconico:mg<番号>`） | どこに表示されても同じ投稿だと分かるようにするため |
 | 投稿内のメディア数 | `4` | 「全件保存済み」と「一部だけ保存済み」を区別するため |
 | そのうち保存済みのもの | `0, 2`（1 枚目と 3 枚目） | メディアごとのボタンに印を付けるため |
+| そのうち保存に失敗したもの | `1`（2 枚目） | 失敗したメディアのボタンを、保存できるまで赤くするため |
 
 記録はこれで全部です。ファイル名、URL、アカウント名、本文、日付や時刻は含まれず、
 保存のきっかけがボタンだったかいいねだったかも残りません。
