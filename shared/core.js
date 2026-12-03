@@ -332,7 +332,7 @@ globalThis.SMDCore = (() => {
      * 保存済みの番号のビットは「n 番目（0 始まり）を保存済みなら、下から n ビット目が 1」という数です。
      * 例: 4 枚中 1 枚目と 3 枚目を保存済み → 4 × 2^32 + 0b101。
      * 投稿ごとにオブジェクトや Set を持つより、ずっと少ないメモリで済み、background との
-     * やり取りも軽くなります（1 投稿のメディアは最大 32 件まで。X も Bluesky も実際は 4 件まで）。
+     * やり取りも軽くなります（1 投稿のメディアは最大 32 件まで。Bluesky は 10 件まで、X も 2026 年から 4 件を超えて添付できます）。
      * 形式は background.js と共通です。持つのは、このタブのサイトの分だけです。
      *
      * @type {Map<string, number>}
@@ -341,6 +341,27 @@ globalThis.SMDCore = (() => {
 
     /** 総数を上位に詰めるための桁（2^32） */
     const PACK = 2 ** 32;
+
+    /**
+     * 保存に失敗したメディアの記録の写し。キーは "サイト:投稿ID"、値は失敗した番号のビットです
+     * （background.js の失敗の記録と同じ形）。失敗したメディアのボタンを「失敗」の見た目にするのに使います。
+     * 保存できたら、その番号のビットは消えます。持つのは、このタブのサイトの分だけです。
+     *
+     * @type {Map<string, number>}
+     */
+    const failLedger = new Map();
+
+    /**
+     * 失敗の記録を書き換える。
+     *
+     * @param {string} key - "サイト:投稿ID"
+     * @param {number} mask - 失敗した番号のビット（0 なら失敗なし）
+     * @returns {void}
+     */
+    const setFailed = (key, mask) => {
+        if (mask >>> 0) failLedger.set(key, mask >>> 0);
+        else failLedger.delete(key);
+    };
 
     /**
      * n 番目のビットが立っているか。
@@ -377,6 +398,10 @@ globalThis.SMDCore = (() => {
         // 値の下位 32 ビット（>>> 0 で取り出せます）が、保存済みの番号のビットです。
         const mask = (((ledger.get(key) ?? 0) >>> 0) | (1 << index)) >>> 0;
         ledger.set(key, total * PACK + mask);
+
+        // 保存できた番号は、失敗の記録から外します（background も同じように外し、変わった値を知らせてきます）。
+        const failed = failLedger.get(key);
+        if (failed !== undefined) setFailed(key, failed & ~(1 << index));
     };
 
     /**
@@ -384,8 +409,9 @@ globalThis.SMDCore = (() => {
      *
      * @param {string|null} key - "サイト:投稿ID"
      * @param {number} count - 画面上のメディア数（記録に総数が無いときの代わり）
-     * @returns {{mask: number, total: number, saved: number}}
-     *   mask は保存済みの番号のビット、total は総数、saved は保存済みの件数
+     * @returns {{mask: number, total: number, saved: number, failed: number}}
+     *   mask は保存済みの番号のビット、total は総数、saved は保存済みの件数、
+     *   failed は失敗したまま（保存済みになっていない）番号のビット
      */
     const progressOf = (key, count) => {
         const value = (key && ledger.get(key)) || 0;
@@ -394,9 +420,11 @@ globalThis.SMDCore = (() => {
         const total = Math.floor(value / PACK) || count;
 
         // 総数以上の番号のビットは無視します（下から total 個のビットだけを残す）。
-        const mask = ((value >>> 0) & (total >= 32 ? 0xffffffff : 2 ** total - 1)) >>> 0;
+        const range = total >= 32 ? 0xffffffff : 2 ** total - 1;
+        const mask = ((value >>> 0) & range) >>> 0;
+        const failed = (((key && failLedger.get(key)) || 0) & ~mask & range) >>> 0;
 
-        return { mask, total, saved: countBits(mask) };
+        return { mask, total, saved: countBits(mask), failed };
     };
 
     // ================================================================
@@ -405,7 +433,7 @@ globalThis.SMDCore = (() => {
 
     /**
      * カウンターの要素と、数字の入った文字ノード。初めて表示するときに作ります。
-     * @type {{el: HTMLElement, nums: Record<string, Text>, failed: HTMLElement}|null}
+     * @type {{el: HTMLElement, nums: Record<string, Text>, failed: HTMLElement, close: HTMLButtonElement}|null}
      */
     let counter = null;
 
@@ -441,8 +469,29 @@ globalThis.SMDCore = (() => {
             if (name === "failed") failed = item; // 失敗の欄は、0 件のとき隠すので覚えておきます
         }
 
+        // 閉じるボタン。失敗があるときだけ出します（失敗があると、カウンターは自動では消えません）。
+        // カウンター自体は下のサイトのボタンを押せるようクリックを素通りさせていますが、このボタンだけは押せます。
+        // ×印は content.css が描きます。押すと background が数を戻し、すべてのタブのカウンターが同時に閉じます。
+        const close = make("button", "smd-counter-close");
+        close.type = "button";
+        close.title = t("counterClose");
+        close.setAttribute("aria-label", close.title);
+        close.hidden = true;
+        el.append(close);
+        close.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!byUser(e)) return;
+            if (retireIfOrphaned()) {
+                // 拡張機能を更新した後のページでは background に頼めないので、このタブで閉じるだけにします。
+                el.classList.remove("smd-counter-show");
+                return;
+            }
+            request({ type: "smdDismiss" });
+        });
+
         mount(el);
-        return { el, nums, failed };
+        return { el, nums, failed, close };
     };
 
     /**
@@ -466,15 +515,18 @@ globalThis.SMDCore = (() => {
      *
      * 表示するのは「待ちが 1 件以上ある間」と「待ちが 0 になってから hideAt までの間」です。
      * hideAt は background が決めた時刻なので、どのタブでも同じ瞬間に消えます。
+     * ただし失敗が 1 件以上あるときは、自動では消さず、閉じるボタンを出して表示し続けます
+     * （気づかないうちに消えて、失敗を見逃さないように）。
      *
      * @param {{pending?: number, done?: number, failed?: number, hideAt?: number}} [counts]
      * @returns {void}
      */
     const showCounts = ({ pending = 0, done = 0, failed = 0, hideAt = 0 } = {}) => {
         const wait = hideAt - Date.now();
+        const sticky = failed > 0;
         clearTimeout(counterTimer);
 
-        if (pending <= 0 && wait <= 0) {
+        if (pending <= 0 && wait <= 0 && !sticky) {
             counter?.el.classList.remove("smd-counter-show");
             return;
         }
@@ -488,12 +540,14 @@ globalThis.SMDCore = (() => {
         setNumber(counter.nums.done, done);
         setNumber(counter.nums.failed, failed);
         counter.failed.hidden = failed === 0; // 失敗は 1 件以上のときだけ並べます
+        counter.close.hidden = !sticky;
+        counter.el.classList.toggle("smd-counter-sticky", sticky);
 
         // 作った直後にクラスを付けても、下からふわっと出る動きは付きます。
         // 「現れる前の見た目」を content.css の @starting-style で決めてあるためで、
         // 動きを付けるためだけにレイアウトを計算させる必要がありません。
         counter.el.classList.add("smd-counter-show");
-        if (pending <= 0) counterTimer = setTimeout(() => counter.el.classList.remove("smd-counter-show"), wait);
+        if (pending <= 0 && !sticky) counterTimer = setTimeout(() => counter.el.classList.remove("smd-counter-show"), wait);
     };
 
     // ================================================================
@@ -535,18 +589,29 @@ globalThis.SMDCore = (() => {
         if (all.length === 0 && adapter.isLocked?.(root)) return nothing("toastLocked");
 
         // 3. 保存するものを選ぶ。番号（index）は保存済みの記録とファイル名の {n} に使うので、メディアと組にします。
+        //    保存しようとしたのに URL が分からなかったもの（missing）は、失敗として background に知らせます
+        //    （カウンターの「DL失敗」に数え、そのメディアのボタンを失敗の見た目にするため）。
         const items = [];
+        const missing = [];
         all.forEach((media, index) => {
-            if (media && (only === null || index === only) && !hasBit(skip, index)) items.push({ ...media, index });
+            if ((only !== null && index !== only) || hasBit(skip, index)) return;
+            if (media) items.push({ ...media, index });
+            else missing.push(index);
         });
-        if (items.length === 0) return nothing("toastNoMedia");
 
         // 4. background へ頼む。ファイル名は background が設定から組み立てます。
         //    結果の受け取り口は、頼む前に用意しておきます（結果が返事より先に届いても取りこぼさないように）。
         const batch = crypto.randomUUID();
+
+        // 1 件も保存に進めないときは、失敗を知らせるだけにして（結果は待ちません）、URL が分からなかったことを伝えます。
+        if (items.length === 0) {
+            if (missing.length > 0) request({ type: "download", batch, post, items, missing, total: all.length });
+            return nothing("toastNoMedia");
+        }
+
         const finished = new Promise((resolve) => waiting.set(batch, resolve));
 
-        const reply = await request({ type: "download", batch, post, items, total: all.length });
+        const reply = await request({ type: "download", batch, post, items, missing, total: all.length });
 
         if (!reply) {
             waiting.delete(batch);
@@ -582,7 +647,8 @@ globalThis.SMDCore = (() => {
     /**
      * @typedef {object} ButtonInfo ボタン 1 個について覚えておくこと
      * @property {number} index - 個別ボタンの番号（0 始まり）。メインボタンは -1
-     * @property {boolean|null} done - 最後に描いたとき保存済みだったか。まだ描いていなければ null
+     * @property {"idle"|"done"|"failed"|null} state - 最後に描いたときの状態（保存前・保存済み・失敗）。
+     *   まだ描いていなければ null
      * @property {string} badge - 最後に描いた枚数バッジの文字（出していなければ空）
      */
 
@@ -600,7 +666,7 @@ globalThis.SMDCore = (() => {
 
     /**
      * ツールチップの文言のメモ。翻訳の取り出しを毎回繰り返さないよう、1 度作ったら使い回します。
-     * キーは「番号:保存済みか」で、メインボタンの番号は -1 です。
+     * キーは「番号:状態」で、メインボタンの番号は -1 です。
      * @type {Map<string, string>}
      */
     const titles = new Map();
@@ -609,16 +675,16 @@ globalThis.SMDCore = (() => {
      * ボタンのツールチップの文言を返す。
      *
      * @param {number} index - 個別ボタンの番号（0 始まり）。メインボタンは -1
-     * @param {boolean} done - 保存済みか
+     * @param {"idle"|"done"|"failed"} state - 保存前・保存済み・失敗
      * @returns {string}
      */
-    const titleOf = (index, done) => {
-        const key = `${index}:${done}`;
+    const titleOf = (index, state) => {
+        const key = `${index}:${state}`;
         let title = titles.get(key);
 
         if (title === undefined) {
             const base = index < 0 ? t("btnMainTitle") : t("btnItemTitle", index + 1);
-            title = done ? t("titleSaved", base) : base;
+            title = state === "done" ? t("titleSaved", base) : state === "failed" ? t("titleFailed", base) : base;
             titles.set(key, title);
         }
         return title;
@@ -640,7 +706,7 @@ globalThis.SMDCore = (() => {
         el.type = "button";
 
         // 番号を覚えておきます（どれを保存するか、描き分け、番号が合っているかの確認に使います）。
-        buttonInfo.set(el, { index, done: null, badge: "" });
+        buttonInfo.set(el, { index, state: null, badge: "" });
 
         return el;
     };
@@ -666,22 +732,24 @@ globalThis.SMDCore = (() => {
     };
 
     /**
-     * ボタンの見た目（保存済みの印・ツールチップ・枚数バッジ）を整える。
+     * ボタンの見た目（保存済み・失敗の印・ツールチップ・枚数バッジ）を整える。
      * 前回と同じ見た目なら DOM に触りません。書き換えると、ブラウザの描き直しと
      * MutationObserver の反応が起きるため、変わったところだけ書きます。
-     * 保存済みかどうかは smd-done クラスで表し、アイコンの矢印とチェックマークも CSS がこれを見て描き分けます。
+     * 保存済みは smd-done、失敗は smd-failed のクラスで表し、アイコン（矢印・チェックマーク・「!」）も
+     * CSS がこれを見て描き分けます。
      *
      * @param {HTMLButtonElement} el
      * @param {ButtonInfo} info - このボタンについて覚えていること（描いた見た目をここに書き留めます）
-     * @param {boolean} done - 保存済みか
+     * @param {"idle"|"done"|"failed"} state - 保存前・保存済み・失敗
      * @param {string} badge - 枚数バッジの文字（空なら出さない）
      * @returns {void}
      */
-    const look = (el, info, done, badge) => {
-        if (info.done !== done) {
-            info.done = done;
-            el.classList.toggle("smd-done", done);
-            el.title = titleOf(info.index, done);
+    const look = (el, info, state, badge) => {
+        if (info.state !== state) {
+            info.state = state;
+            el.classList.toggle("smd-done", state === "done");
+            el.classList.toggle("smd-failed", state === "failed");
+            el.title = titleOf(info.index, state);
         }
         if (info.badge !== badge) {
             info.badge = badge;
@@ -795,18 +863,21 @@ globalThis.SMDCore = (() => {
 
         rootKeys.set(root, key);
 
-        // 保存済みかどうかで描き分けます。
-        const { mask, total, saved } = progressOf(key, count);
+        // 保存済みか・失敗したかで描き分けます。
+        const { mask, total, saved, failed } = progressOf(key, count);
         for (const el of buttons) {
             const info = buttonInfo.get(el);
 
             if (info.index < 0) {
                 // メインボタン: 一部だけ保存済みなら「2/4」、それ以外は総数（1 件なら出さない）。
+                // 全件保存済みなら保存済み、そうでなく失敗したままのメディアが 1 件でもあれば失敗の見た目にします。
                 const partial = saved > 0 && saved < total;
                 const badge = total > 1 ? (partial ? `${saved}/${total}` : String(total)) : "";
-                look(el, info, total > 0 && saved >= total, badge);
+                const state = total > 0 && saved >= total ? "done" : failed ? "failed" : "idle";
+                look(el, info, state, badge);
             } else {
-                look(el, info, hasBit(mask, info.index), "");
+                const state = hasBit(mask, info.index) ? "done" : hasBit(failed, info.index) ? "failed" : "idle";
+                look(el, info, state, "");
             }
         }
     };
@@ -1140,6 +1211,13 @@ globalThis.SMDCore = (() => {
                     // その投稿を表示しているところだけ描き直します。
                     markByKey((key) => key === saved.key);
                 }
+
+                // 失敗の記録が変わった投稿（失敗した、または失敗していたものが保存できた）。
+                const failed = message.failed;
+                if (typeof failed?.key === "string" && failed.key.startsWith(prefix) && Number.isSafeInteger(failed.mask)) {
+                    setFailed(failed.key, failed.mask);
+                    markByKey((key) => key === failed.key);
+                }
             }
 
             if (message?.type === "smdBatch") {
@@ -1165,11 +1243,16 @@ globalThis.SMDCore = (() => {
                     const value = history[key];
                     if (key.startsWith(prefix) && Number.isSafeInteger(value)) ledger.set(key, value);
                 }
+                const failed = state?.failed ?? {};
+                for (const key in failed) {
+                    const value = failed[key];
+                    if (key.startsWith(prefix) && Number.isSafeInteger(value)) setFailed(key, value);
+                }
                 showCounts(state?.counts ?? undefined);
 
                 // 記録が届く前に描いた投稿のうち、記録のあるものだけを見直します
                 // （記録が空なら、どの投稿の見た目も変わらないので何もしません）。
-                if (ledger.size > 0) markByKey((key) => ledger.has(key));
+                if (ledger.size > 0 || failLedger.size > 0) markByKey((key) => ledger.has(key) || failLedger.has(key));
             }).catch(() => {});
         };
 

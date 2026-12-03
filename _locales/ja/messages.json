@@ -1,7 +1,6 @@
 {
     "extName": { "message": "SNS Media Downloader" },
     "extDesc": { "message": "X(Twitter)・Bluesky・ポイピク・Privatter・Privatter+・Skeb・ニコニコ静画の個々の投稿から画像・動画を直接ダウンロードします" },
-    "actionTitle": { "message": "ファイル名設定" },
     "labelFile": { "message": "ファイル名" },
     "placeholderList": { "message": "プレースホルダ一覧" },
     "labelConflict": { "message": "同名時" },
@@ -25,7 +24,9 @@
     "counterPending": { "message": "DL待ち" },
     "counterDone": { "message": "DL完了" },
     "counterFailed": { "message": "DL失敗" },
+    "counterClose": { "message": "閉じる" },
     "titleSaved": { "message": "$1（保存済み）" },
+    "titleFailed": { "message": "$1（失敗。押すと保存し直します）" },
     "btnMainTitle": { "message": "メディアを保存" },
     "btnItemTitle": { "message": "$1件目だけを保存" },
     "grpPost": { "message": "投稿者・投稿" },

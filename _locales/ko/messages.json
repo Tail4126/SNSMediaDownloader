@@ -1,7 +1,6 @@
 {
     "extName": { "message": "SNS Media Downloader" },
     "extDesc": { "message": "X(트위터), Bluesky, 포이피쿠, Privatter, Privatter+, Skeb, 니코니코 세이가의 개별 게시물에서 이미지와 동영상을 바로 다운로드합니다" },
-    "actionTitle": { "message": "파일명 설정" },
     "labelFile": { "message": "파일명" },
     "placeholderList": { "message": "자리표시자 목록" },
     "labelConflict": { "message": "같은 이름일 때" },
@@ -25,7 +24,9 @@
     "counterPending": { "message": "대기" },
     "counterDone": { "message": "완료" },
     "counterFailed": { "message": "실패" },
+    "counterClose": { "message": "닫기" },
     "titleSaved": { "message": "$1 (저장됨)" },
+    "titleFailed": { "message": "$1 (실패 - 클릭하면 다시 저장)" },
     "btnMainTitle": { "message": "미디어 저장" },
     "btnItemTitle": { "message": "$1번째만 저장" },
     "grpPost": { "message": "작성자·게시물" },

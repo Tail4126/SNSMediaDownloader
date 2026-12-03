@@ -28,6 +28,9 @@
 
   /* 保存済みの色（緑）。サイトを問わず同じにして「済み」を一目で分かるようにします */
   --smd-done: rgb(0, 186, 124);
+
+  /* 保存に失敗した色（赤）。トーストと同じ色で、サイトを問わず同じにします */
+  --smd-failed: rgb(244, 33, 46);
 }
 
 /*
@@ -147,6 +150,16 @@
 .smd-done::before
 {
   clip-path: path("M7.125 9.0675 5.025 6.975a.75.75 0 0 0-1.05 1.05l2.625 2.625a.75.75 0 0 0 1.05 0l6.375-6.375a.75.75 0 0 0-1.05-1.05zM3.75 13.5a.75.75 0 0 1 .75-.75h9a.75.75 0 1 1 0 1.5H4.5a.75.75 0 0 1-.75-.75z");
+}
+
+/*
+ * 保存に失敗したボタンは、丸の中に「!」を描きます（core.js の look() が smd-failed を付け外しします）。
+ * evenodd は「重なった数が奇数のところだけ塗る」塗り方で、外の丸と内の丸の間（輪）と、
+ * 内の丸の中の「!」だけが塗られます。
+ */
+.smd-failed::before
+{
+  clip-path: path(evenodd, "M9 1.75a7.25 7.25 0 1 0 0 14.5a7.25 7.25 0 1 0 0-14.5zM9 3.25a5.75 5.75 0 1 1 0 11.5a5.75 5.75 0 1 1 0-11.5zM8.25 5.25h1.5v5h-1.5zM9 11.4a.95.95 0 1 1 0 1.9a.95.95 0 1 1 0-1.9z");
 }
 
 /*
@@ -339,6 +352,37 @@
 }
 
 /* ------------------------------------------------------------------
+ * 失敗した状態
+ * core.js の look() が、失敗の記録を見てこのクラスを付け外しします。
+ * アイコンも矢印から丸に「!」へ変わり（上の「アイコン」参照）、赤で描きます。
+ * 投稿のメインボタンは、失敗したままのメディアが 1 件でもあれば、この見た目になります。
+ * 押せば保存し直せて、保存できれば元の見た目（または保存済み）に戻ります。
+ * ------------------------------------------------------------------ */
+.smd-button.smd-failed,
+.smd-button.smd-failed:hover
+{
+  color: var(--smd-failed);
+}
+
+.smd-button.smd-failed:hover
+{
+  background: color-mix(in srgb, var(--smd-failed) 10%, transparent);
+}
+
+/* 個別ボタンも、保存済みと同じく常に表示し、赤い丸にします。どれが失敗したか一目で分かるようにするためです */
+.smd-item-button.smd-failed
+{
+  opacity: 1;
+  background: color-mix(in srgb, var(--smd-failed) 90%, transparent);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
+}
+
+.smd-item-button.smd-failed:hover
+{
+  background: color-mix(in srgb, var(--smd-accent) 90%, transparent);
+}
+
+/* ------------------------------------------------------------------
  * 処理中の状態
  * core.js がクリック時にこのクラスを付け、完了後に外します。
  *
@@ -521,6 +565,64 @@
 .smd-counter-failed .smd-counter-num
 {
   color: rgb(255, 110, 110);
+}
+
+/*
+ * 失敗があるときのカウンター。自動では消えず（core.js の showCounts() 参照）、赤い縁取りで目立たせ、
+ * 右端に閉じるボタンを出します。
+ */
+.smd-counter-sticky
+{
+  box-shadow: 0 0 0 2px var(--smd-failed), 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.smd-counter-close
+{
+  /* カウンター自体はクリックを素通りさせていますが（pointer-events: none）、このボタンだけは押せるようにします */
+  pointer-events: auto;
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: -6px -8px -6px -4px; /* 押しやすい大きさのまま、カウンターの高さを変えないよう余白の分を詰めます */
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+
+.smd-counter-close[hidden]
+{
+  display: none;
+}
+
+.smd-counter-close:hover,
+.smd-counter-close:focus-visible
+{
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* ×印。アイコンと同じく、文字の色で塗った箱を clip-path で切り抜いて描きます */
+.smd-counter-close::before
+{
+  content: "";
+  width: 12px;
+  height: 12px;
+  background-color: currentColor;
+  clip-path: path("M2.47 2.47a.75.75 0 0 1 1.06 0L6 4.94l2.47-2.47a.75.75 0 1 1 1.06 1.06L7.06 6l2.47 2.47a.75.75 0 1 1-1.06 1.06L6 7.06 3.53 9.53a.75.75 0 0 1-1.06-1.06L4.94 6 2.47 3.53a.75.75 0 0 1 0-1.06z");
+}
+
+@media (forced-colors: active)
+{
+  .smd-counter-close::before
+  {
+    forced-color-adjust: none;
+    background-color: ButtonText;
+  }
 }
 
 /*

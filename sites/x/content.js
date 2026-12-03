@@ -26,6 +26,9 @@
     const MEDIA =
         'div:is([data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"])';
 
+    /** 動画・GIF の再生欄（MEDIA のうち、静止画ではないもの） */
+    const VIDEO_BOX = 'div:is([data-testid="videoPlayer"], [data-testid="videoComponent"])';
+
     /** 投稿者のプロフィールリンク（投稿へのリンクは除く） */
     const PROFILE = 'div[data-testid="User-Name"] a:not([href*="/status/"])';
 
@@ -68,8 +71,14 @@
     /** X の投稿 ID（Snowflake）に詰められた時刻の起点（2010-11-04T01:42:54.657Z） */
     const EPOCH = 1288834974657n;
 
-    /** 動画のサムネイル URL からメディア ID を取り出す */
+    /**
+     * 動画のサムネイル（<video poster>）の URL から、キャッシュの鍵を作るための部分を取り出す。
+     *   VIDEO_ID   … 古い形（…/amplify_video_thumb/{メディア ID}/…）。[1] がメディア ID
+     *   THUMB_NAME … 新しい形（pbs.twimg.com/media/{名前}.jpg。2026 年ごろから）。[1] が名前
+     * 新しい形は静止画の URL と同じ形なので、サムネイルだけを見て静止画と取り違えないよう注意が要ります（scrapeOne 参照）。
+     */
     const VIDEO_ID = /\/(?:ext_tw_video_thumb|amplify_video_thumb)\/(\d+)\//;
+    const THUMB_NAME = /^https:\/\/pbs\.twimg\.com\/media\/([\w-]{1,40})(?:[.?]|$)/;
 
     /**
      * 受け入れるメディアの条件。ページ側のスクリプトが偽のデータを送ってきても弾けるよう絞ります。
@@ -85,15 +94,16 @@
     const CACHE_LIMIT = 2000;
 
     /**
-     * 1 通の知らせで受け付ける件数と、1 投稿のメディア数の上限（X は 1 投稿 4 件まで）。
+     * 1 通の知らせで受け付ける件数と、1 投稿のメディア数の上限（X は 2026 年から 4 件を超えて添付できるように
+     * なり、5 件以上はカルーセル表示になりましたが、上限の 32 件には十分な余裕があります）。
      * ページ側のスクリプトが巨大な偽の知らせを送ってきても、処理が重くならず、
      * 1 回のボタンで際限なく保存が始まることもないようにします。
      */
     const ENTRY_LIMIT = 1000;
     const LIST_LIMIT = 32;
 
-    /** キャッシュのキーの形（投稿 ID、または "v" + 動画のメディア ID） */
-    const CACHE_KEY = /^v?\d{1,25}$/;
+    /** キャッシュのキーの形（投稿 ID、"v" + 動画のメディア ID、または "m" + 動画のサムネイルの名前） */
+    const CACHE_KEY = /^(?:v?\d{1,25}|m[\w-]{1,40})$/;
 
     /**
      * メディア 1 件の情報が安全に使える形か確かめる。
@@ -106,7 +116,7 @@
         KINDS.has(m?.kind) && EXTS.has(m.ext) && typeof m.url === "string" && MEDIA_URL.test(m.url);
 
     /**
-     * interceptor.js から届いたメディア情報。キーは投稿 ID、または "v" + 動画のメディア ID。
+     * interceptor.js から届いたメディア情報。キーは投稿 ID、"v" + 動画のメディア ID、または "m" + 動画のサムネイルの名前。
      * 値は画面上の並びと同じ順の配列で、URL が分からなかったものは null です。
      * @type {Map<string, (object|null)[]>}
      */
@@ -390,9 +400,10 @@
         const video = container.querySelector("video");
         const poster = video?.poster ?? "";
 
-        // 動画: サムネイル URL の中のメディア ID でキャッシュを引きます。
+        // 動画: サムネイル URL の中のメディア ID（古い形）か、サムネイルの名前（新しい形）でキャッシュを引きます。
         const videoId = VIDEO_ID.exec(poster)?.[1];
-        const cached = videoId ? cache.get(`v${videoId}`)?.[0] : null;
+        const thumb = videoId ? null : THUMB_NAME.exec(poster)?.[1];
+        const cached = videoId ? cache.get(`v${videoId}`)?.[0] : thumb ? cache.get(`m${thumb}`)?.[0] : null;
         if (cached) return cached;
 
         // GIF はサムネイル名から実体の URL を組み立てられます。
@@ -402,8 +413,15 @@
         if (gif) return { kind: "animated_gif", url: `https://video.twimg.com/tweet_video/${gif}.mp4`, ext: "mp4" };
 
         // 直接の mp4 URL が入っていれば、そのまま使えます（普段の動画は blob: なので使えません）。
-        const direct = { kind: "video", url: video?.src ?? "", ext: "mp4" };
+        // GIF の実体（video.twimg.com/tweet_video/…）なら、サムネイルが新しい形でも GIF として扱います。
+        const videoSrc = video?.src ?? "";
+        const direct = { kind: videoSrc.includes("/tweet_video/") ? "animated_gif" : "video", url: videoSrc, ext: "mp4" };
         if (/\.mp4(?:\?|$)/.test(direct.url) && isValidMedia(direct)) return direct;
+
+        // ここまでで分からなかった動画は、諦めます。新しい形の動画は、サムネイルも中の <img> も
+        // 静止画と同じ pbs.twimg.com/media/… なので、下へ進むと、サムネイルを「写真」として保存してしまいます。
+        // 再生欄がまだ <video> を作っていない（サムネイルの <img> だけの）ときも、再生欄の印で動画と見分けます。
+        if (video || container.matches(VIDEO_BOX) || container.querySelector(VIDEO_BOX)) return null;
 
         // 静止画は表示用に縮小された URL なので、name=orig で原寸に戻します。
         const src = container.querySelector('img[src*="/media/"]')?.src ?? "";

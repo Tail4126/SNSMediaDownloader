@@ -10,7 +10,7 @@
  *
  * ページ上の content script にはできない仕事を、ここで引き受けます。
  *   - 保存先のファイル名の組み立て（設定のテンプレートから。shared/template.js を使います）
- *   - chrome.downloads によるファイル保存（1 件ずつ順番に。失敗時の再試行と後片付けを含む）
+ *   - chrome.downloads によるファイル保存（最大 3 件を同時に。失敗時の再試行と後片付けを含む）
  *   - ダウンロード数カウンター（全タブ合算）と保存済みの記録
  *   - Bluesky の API へのアクセス（CORS の制約を受けない）と結果のキャッシュ
  *   - ニコニコ静画の原寸画像の URL の取得
@@ -20,7 +20,7 @@
  *   - Chrome : 30 秒間なにも起きないと停止。1 つのイベントの処理が 5 分を超えても停止。
  *   - Firefox: 30 秒間イベントが届かないと停止（API を呼んでいるだけでは延長されない）。
  * そのため「保存が終わるまで関数の中で待ち続ける」作りにはできません。代わりに、
- *   1. 保存待ちの列・保存中の 1 件・カウンター・保存済みの記録を、変わるたびに storage.session へ書き出す
+ *   1. 保存待ちの列・保存中の仕事・カウンター・保存済みの記録を、変わるたびに storage.session へ書き出す
  *   2. 完了は downloads.onChanged イベントで受け取る（止まっていてもイベントで起こされる）
  *   3. 受信が止まったままのダウンロードは、alarms で 30 秒ごとに見回る
  * という作りにしています。どこで止められても、次に起こされたときに storage から
@@ -155,7 +155,7 @@ const HISTORY_LIMIT = 3000;
 
 /**
  * 1 投稿のメディア数として受け付ける上限。保存済みの番号を 32 ビットの数値で持つため 32 までです
- * （X も Bluesky も、実際は 1 投稿 4 件まで）。
+ * （Bluesky は 1 投稿 10 件まで。X も 2026 年から 4 件を超えて添付できるようになりましたが、8 件の投稿で確かめた範囲では、この上限に収まります）。
  * これを超える投稿（ポイピクでは起こり得ます）も保存はできますが、保存済みとしては記録しません。
  */
 const MAX_MEDIA = 32;
@@ -170,7 +170,14 @@ const PACK = 2 ** 32;
  */
 const HISTORY_KEY = { n: "history", i: "historyIncognito" };
 
-/** 保存待ちの列・保存中の 1 件・カウンターをまとめた「状態」の保存先キー（storage.session） */
+/**
+ * 保存に失敗したメディアの記録の保存先キー（storage.session）。分け方は保存済みの記録と同じです。
+ * 値は { "x:1234567890": 失敗した番号のビット } の形です（総数は保存済みの記録や画面の数で分かるので持ちません）。
+ * 失敗したメディアのボタンを「失敗」の見た目にするために使い、あとで保存できたら、その番号のビットを消します。
+ */
+const FAILURE_KEY = { n: "failures", i: "failuresIncognito" };
+
+/** 保存待ちの列・保存中の仕事・カウンターをまとめた「状態」の保存先キー（storage.session） */
 const STATE_KEY = "queue";
 
 /**
@@ -328,9 +335,16 @@ const summarize = (post) => {
     const record = post.record ?? {};
 
     // 引用つきの投稿では、メディアは embed.media の下に入れ子になります。
+    // メディアの入れ方は 3 通りです。
+    //   app.bsky.embed.images  … images[]（1 投稿 4 枚まで。各項目の image がファイル）
+    //   app.bsky.embed.gallery … items[]（2026 年に加わった形。1 投稿 10 枚まで、5 枚以上はカルーセル表示。
+    //                            各項目の image がファイル。動画の項目が加わったときに備えて video も見ます）
+    //   app.bsky.embed.video   … video（1 件）
     const embed = record.embed?.media ?? record.embed ?? {};
-    const blobs = embed.images ?? embed.items
-        ?? (embed.video ? [{ image: embed.video, aspectRatio: embed.aspectRatio, video: true }] : []);
+    const list = Array.isArray(embed.images) ? embed.images : Array.isArray(embed.items) ? embed.items : null;
+    const blobs = list
+        ? list.map((b) => (b?.image || !b?.video ? b : { image: b.video, aspectRatio: b.aspectRatio, video: true }))
+        : embed.video ? [{ image: embed.video, aspectRatio: embed.aspectRatio, video: true }] : [];
 
     return {
         did: String(post.author?.did ?? ""),
@@ -423,7 +437,7 @@ const postInfo = (post) => ({
 });
 
 // ==================================================================
-// 状態（保存待ちの列・保存中の 1 件・カウンター）と保存済みの記録
+// 状態（保存待ちの列・保存中の仕事・カウンター）と保存済みの記録
 // ==================================================================
 
 /**
@@ -439,7 +453,7 @@ const postInfo = (post) => ({
  * @property {boolean} saveAs - 保存ダイアログを表示するか
  * @property {number} attempt - 何回目の試行か（0 始まり）
  * @property {number} [notBefore] - この時刻（ミリ秒）までは始めない（再試行の待ち時間）
- * @property {number|null} [downloadId] - 保存中の 1 件だけが持つダウンロード ID
+ * @property {number|null} [downloadId] - 保存中の仕事だけが持つダウンロード ID
  * @property {number} [received] - 最後に確認した受信バイト数
  * @property {number} [since] - 受信バイト数が最後に増えた時刻（ミリ秒）
  */
@@ -447,6 +461,7 @@ const postInfo = (post) => ({
 /**
  * カウンターの初期値。
  * hideAt は「この時刻（ミリ秒）に表示を消す」予定で、0 なら予定なし（表示中か、何もしていない）。
+ * 失敗が 1 件以上あるあいだは、hideAt に関係なく表示し続けます（利用者が閉じるまで。smdDismiss 参照）。
  *
  * @returns {{pending: number, done: number, failed: number, hideAt: number}}
  */
@@ -455,15 +470,15 @@ const freshCounts = () => ({ pending: 0, done: 0, failed: 0, hideAt: 0 });
 /**
  * 状態の初期値。
  *   jobs    … 保存待ちの列（先頭から順に保存）
- *   active  … 保存中の 1 件（無ければ null）
+ *   active  … 保存中の仕事（最大 MAX_ACTIVE 件。始めた順）
  *   batches … ボタン 1 回分ごとの集計。全件終わったら依頼元のタブへ結果を知らせます
  *   counts  … 画面左下のカウンター（通常 / シークレット別、全タブ合算）
  *
- * @returns {{jobs: Job[], active: Job|null, batches: Record<string, object>, counts: Record<string, object>}}
+ * @returns {{jobs: Job[], active: Job[], batches: Record<string, object>, counts: Record<string, object>}}
  */
 const blankState = () => ({
     jobs: [],
-    active: null,
+    active: [],
     batches: {},
     counts: { n: freshCounts(), i: freshCounts() },
 });
@@ -476,7 +491,10 @@ const blankState = () => ({
  * 保存済みの記録は { "x:1234567890": 値 } の形で、値は「総数 × 2^32 + 保存済みの番号のビット」です。
  * ビットは「n 番目（0 始まり）を保存済みなら、下から n ビット目が 1」という数です。
  *
- * @type {Promise<{state: ReturnType<typeof blankState>, history: {n: Record<string, number>, i: Record<string, number>}}>|null}
+ * 失敗の記録（failures）は { "x:1234567890": 失敗した番号のビット } の形です。
+ *
+ * @type {Promise<{state: ReturnType<typeof blankState>, history: {n: Record<string, number>, i: Record<string, number>},
+ *                 failures: {n: Record<string, number>, i: Record<string, number>}}>|null}
  */
 let ready = null;
 
@@ -489,12 +507,19 @@ let loaded = null;
 
 /** @returns {NonNullable<typeof ready>} */
 const load = () => {
-    ready ??= chrome.storage.session.get([STATE_KEY, HISTORY_KEY.n, HISTORY_KEY.i])
+    ready ??= chrome.storage.session.get([STATE_KEY, HISTORY_KEY.n, HISTORY_KEY.i, FAILURE_KEY.n, FAILURE_KEY.i])
         .catch(() => ({}))
         .then((stored) => {
+            const state = stored[STATE_KEY] ?? blankState();
+
+            // 1 件ずつ保存していた版（1.6.0 まで）の形（active が 1 件のオブジェクトか null）でも読めるようにします。
+            // storage.session は拡張機能を更新すると空になるので、ふつうは出会いませんが、念のためです。
+            if (!Array.isArray(state.active)) state.active = state.active ? [state.active] : [];
+
             loaded = {
-                state: stored[STATE_KEY] ?? blankState(),
+                state,
                 history: { n: stored[HISTORY_KEY.n] ?? {}, i: stored[HISTORY_KEY.i] ?? {} },
+                failures: { n: stored[FAILURE_KEY.n] ?? {}, i: stored[FAILURE_KEY.i] ?? {} },
             };
             return loaded;
         });
@@ -532,7 +557,10 @@ const write = () => {
     writeTimer = 0;
 
     const data = { [STATE_KEY]: loaded.state };
-    for (const ctx of historyToWrite) data[HISTORY_KEY[ctx]] = loaded.history[ctx];
+    for (const ctx of historyToWrite) {
+        data[HISTORY_KEY[ctx]] = loaded.history[ctx];
+        data[FAILURE_KEY[ctx]] = loaded.failures[ctx];
+    }
     historyToWrite.clear();
 
     chrome.storage.session.set(data).catch(() => {});
@@ -566,6 +594,40 @@ const record = (all, key, index, total) => {
 };
 
 /**
+ * 失敗の記録の、1 件の番号のビットを立てる・消す（メモリ上だけ。書き出しは persist で行います）。
+ * ビットが 1 つも無くなった投稿は、記録から消します。
+ *
+ * @param {Record<string, number>} all - 通常 / シークレットどちらかの失敗の記録
+ * @param {string} key - "サイト:投稿ID"
+ * @param {number} index - 投稿内の番号（0 始まり。31 まで）
+ * @param {boolean} failed - true なら立てる（失敗した）、false なら消す（保存できた）
+ * @returns {number|null} 変わったときは、その投稿の新しいビット（0 なら記録から消えた）。変わらなければ null
+ */
+const markFailure = (all, key, index, failed) => {
+    const known = key in all;
+    const old = known ? all[key] >>> 0 : 0;
+    const bit = (1 << index) >>> 0;
+    const mask = (failed ? old | bit : old & ~bit) >>> 0;
+
+    if (mask === 0) {
+        if (!known) return null;
+        delete all[key];
+        return old === 0 ? null : 0;
+    }
+
+    // 入れ直して末尾（一番新しい位置）へ移し、上限を超えたら先頭（一番古いもの）から捨てます（record と同じ）。
+    delete all[key];
+    all[key] = mask;
+    if (!known && Object.keys(all).length > HISTORY_LIMIT) {
+        for (const oldest in all) {
+            delete all[oldest];
+            break;
+        }
+    }
+    return mask === old ? null : mask;
+};
+
+/**
  * 送り主のタブが通常ウィンドウ（"n"）かシークレットウィンドウ（"i"）か。
  *
  * @param {chrome.runtime.MessageSender} [sender]
@@ -574,16 +636,17 @@ const record = (all, key, index, total) => {
 const ctxOf = (sender) => (sender?.tab?.incognito ? "i" : "n");
 
 /**
- * カウンター（と、あれば保存できた 1 件）を、同じ種類のウィンドウで開いている対応サイトのタブすべてへ、
- * 1 通のメッセージで知らせる。
+ * カウンター（と、あれば保存できた 1 件・失敗の記録の変化）を、同じ種類のウィンドウで開いている
+ * 対応サイトのタブすべてへ、1 通のメッセージで知らせる。
  *
  * @param {ReturnType<typeof blankState>} state
  * @param {"n"|"i"} ctx
  * @param {{key: string, index: number, total: number}} [saved] - 保存できた 1 件
+ * @param {{key: string, mask: number}} [failed] - 失敗の記録が変わった投稿と、その新しいビット（0 なら失敗なし）
  * @returns {Promise<void>}
  */
-const notify = async (state, ctx, saved) => {
-    const message = { type: "smdUpdate", counts: state.counts[ctx], saved };
+const notify = async (state, ctx, saved, failed) => {
+    const message = { type: "smdUpdate", counts: state.counts[ctx], saved, failed };
     const tabs = await chrome.tabs.query({ url: TAB_URLS }).catch(() => []);
 
     for (const tab of tabs) {
@@ -595,8 +658,9 @@ const notify = async (state, ctx, saved) => {
 /**
  * カウンターを増減させる（メモリ上だけ。知らせるのは notify、書き出すのは persist）。
  *
- * 前回の表示がすでに消えている（待ち 0 で hideAt を過ぎた）なら、先に 0 から数え直します。
+ * 前回の表示がすでに消えている（待ち 0・失敗 0 で hideAt を過ぎた）なら、先に 0 から数え直します。
  * まだ表示中なら数を引き継ぎます。待ちが 0 になったら、LINGER 後に消す予定（hideAt）を立てます。
+ * ただし失敗が 1 件以上あれば、消す予定は立てず、利用者が閉じる（smdDismiss）まで表示し続けます。
  * 実際に消すのは各タブが hideAt を見て行うので、ここではタイマーを使いません
  * （バックグラウンドが止められても、消え方は変わりません）。
  *
@@ -608,12 +672,12 @@ const notify = async (state, ctx, saved) => {
 const tally = (state, ctx, { pending = 0, done = 0, failed = 0 }) => {
     const c = state.counts[ctx];
 
-    if (c.pending === 0 && c.hideAt <= Date.now()) Object.assign(c, freshCounts());
+    if (c.pending === 0 && c.failed === 0 && c.hideAt <= Date.now()) Object.assign(c, freshCounts());
 
     c.pending = Math.max(0, c.pending + pending);
     c.done += done;
     c.failed += failed;
-    c.hideAt = c.pending > 0 ? 0 : Date.now() + LINGER;
+    c.hideAt = c.pending > 0 || c.failed > 0 ? 0 : Date.now() + LINGER;
 };
 
 /**
@@ -641,49 +705,87 @@ const report = (state, job, outcome) => {
 };
 
 // ==================================================================
-// 保存の順番待ち
+// 保存の順番待ち（最大 MAX_ACTIVE 件を同時に保存）
 // ==================================================================
 
 /**
- * このバックグラウンドが今まさに downloads.download() の返事を待っているか。
- * 保存ダイアログが開いている間などは、ダウンロード ID がまだ決まっていません。
- * これはメモリ上だけの印なので、止められて起こし直されると false に戻ります。
- * それを利用して、「ID が無いのに誰も待っていない」＝開始の途中で止められた、と見分けます。
+ * 同時に保存する件数の上限。
+ * 列の先頭から、空いている枠の数だけ同時に保存を始めます。1 件終わるたびに、次の 1 件を始めます。
+ * 保存ダイアログを出すとき（saveAs）は、ダイアログが重ならないよう、1 件ずつにします（canStart 参照）。
  */
-let starting = false;
+const MAX_ACTIVE = 3;
 
 /**
- * 保存中の 1 件が無ければ、列の先頭を保存し始める。
- * 何度呼んでも安全です（保存中なら何もしません）。
+ * 今まさに downloads.download() の返事を待っている仕事（保存中の 1 件のオブジェクト）。
+ * 保存ダイアログが開いている間などは、ダウンロード ID がまだ決まっていません。
+ * これはメモリ上だけの印なので、止められて起こし直されると空に戻ります（読み戻した仕事は別のオブジェクトです）。
+ * それを利用して、「ID が無いのに誰も待っていない」＝開始の途中で止められた、と見分けます。
+ * @type {WeakSet<Job>}
+ */
+const starting = new WeakSet();
+
+/** 再試行の待ち時間が明けたときに pump() を呼び直すタイマーの ID（0 なら予約なし） */
+let pumpTimer = 0;
+
+/**
+ * 次の仕事を、今始めてよいか。
+ * 保存ダイアログを出す仕事は、ほかに保存中のものが無いときだけ始めます。また、保存ダイアログを出している
+ * 仕事があれば、ほかの仕事は始めません。ダイアログが 3 つ並んで開いたり、選んでいる最中に別の保存が
+ * 始まったりしないようにするためです（設定で「常に保存先を確認」をオンにしたときは、1 件ずつになります）。
+ *
+ * @param {Job[]} active - 保存中の仕事
+ * @param {Job} next - 次に始めようとしている仕事
+ * @returns {boolean}
+ */
+const canStart = (active, next) =>
+    active.length < MAX_ACTIVE && !active.some((job) => job.saveAs) && (!next.saveAs || active.length === 0);
+
+/**
+ * 空いている枠があれば、列の先頭から保存し始める。
+ * 何度呼んでも安全です（枠が埋まっていれば何もしません）。
+ *
+ * 再試行の待ち時間が残っている仕事は飛ばし、その後ろの仕事を先に始めます
+ * （1 件の再試行待ちで、ほかの保存まで止まらないように）。待ち時間が明けたら、もう一度呼ばれるよう予約します。
  *
  * @returns {Promise<void>}
  */
 const pump = async () => {
     const { state } = await load();
-    if (state.active) return;
 
-    const next = state.jobs[0];
-    if (!next) {
+    clearTimeout(pumpTimer);
+    pumpTimer = 0;
+
+    if (state.active.length === 0 && state.jobs.length === 0) {
         // 何も残っていなければ見回りも止めます。
         chrome.alarms.clear(WATCH_ALARM).catch(() => {});
         return;
     }
 
-    // 再試行の待ち時間がまだ残っていれば、その分だけ後回しにします。
-    const wait = (next.notBefore ?? 0) - Date.now();
-    if (wait > 0) {
-        setTimeout(pump, wait);
-        return;
+    // ここから下（begin() を呼ぶまで）は await を挟まないので、ほかの処理が割り込みません。
+    // そのため、同じ仕事を二重に始めたり、枠を超えて始めたりすることはありません。
+    const now = Date.now();
+    const started = [];
+    while (state.active.length < MAX_ACTIVE) {
+        const index = state.jobs.findIndex((job) => (job.notBefore ?? 0) <= now);
+        if (index < 0 || !canStart(state.active, state.jobs[index])) break;
+
+        const [next] = state.jobs.splice(index, 1);
+        const job = { ...next, downloadId: null, received: -1, since: now };
+        state.active.push(job);
+        starting.add(job);
+        started.push(job);
     }
 
-    // ここから次の await までは、ほかの処理が割り込みません。
-    // そのため「保存中の 1 件を決める」処理が二重に走ることはありません。
-    state.jobs.shift();
-    const job = { ...next, downloadId: null, received: -1, since: Date.now() };
-    state.active = job;
-    starting = true;
+    // 再試行を待っている仕事があり、枠も空いていれば、待ち時間が明けたときにもう一度呼ばれるよう予約します。
+    if (state.active.length < MAX_ACTIVE) {
+        let soonest = Infinity;
+        for (const job of state.jobs) soonest = Math.min(soonest, job.notBefore ?? 0);
+        if (soonest > now && soonest !== Infinity) pumpTimer = setTimeout(pump, soonest - now);
+    }
 
-    // 「この 1 件を保存し始めた」ことは、ダウンロードを頼む前に書き出します（予約を待たずに）。
+    if (started.length === 0) return;
+
+    // 「これらを保存し始めた」ことは、ダウンロードを頼む前に書き出します（予約を待たずに）。
     // 書き出す前に止められると、起こし直されたときに同じファイルをもう一度保存してしまうためです。
     write();
 
@@ -691,6 +793,16 @@ const pump = async () => {
     // Chrome は Promise を返し、Firefox は何も返しませんが、この指定で失敗することはないので、結果は待ちません。
     chrome.alarms.create(WATCH_ALARM, { periodInMinutes: 0.5 });
 
+    for (const job of started) begin(job);
+};
+
+/**
+ * 1 件のダウンロードを頼む。pump() が、保存中の列へ入れた直後に呼びます。
+ *
+ * @param {Job} job - 保存中の列（state.active）に入っている仕事
+ * @returns {Promise<void>}
+ */
+const begin = async (job) => {
     try {
         const { url, filename, conflictAction, saveAs } = job;
         const options = { url, filename, conflictAction, saveAs };
@@ -703,15 +815,15 @@ const pump = async () => {
         job.downloadId = await chrome.downloads.download(options);
     } catch (error) {
         // その場で拒否された場合です。保存ダイアログのキャンセルと、それ以外（ファイル名が不正など）を分けます。
-        starting = false;
+        starting.delete(job);
         finish(job, /cancel/i.test(String(error?.message)) ? "USER_CANCELED" : "START_FAILED");
         return;
     }
-    starting = false;
+    starting.delete(job);
     persist();
 
     // ごく小さいファイルは、ここに来た時点で終わっていることがあるので、すぐに一度確かめます。
-    watch();
+    check(job);
 };
 
 /**
@@ -722,11 +834,12 @@ const pump = async () => {
  * @returns {Promise<void>}
  */
 const finish = async (job, error) => {
-    const { state, history } = await load();
+    const { state, history, failures } = await load();
 
     // イベントと見回りの両方から同じ結果が届くことがあります。先に処理したほうだけを通します。
-    if (state.active !== job) return;
-    state.active = null;
+    const slot = state.active.indexOf(job);
+    if (slot < 0) return;
+    state.active.splice(slot, 1);
 
     // 失敗したダウンロードは履歴から消し、壊れたファイルを残しません。
     // 受信が止まっただけ（TIMEOUT）のものは、ユーザーが一時停止した可能性があるので残します。
@@ -738,7 +851,7 @@ const finish = async (job, error) => {
 
     if (retry) {
         // やり直し: 少し待ってから、列の先頭で同じ仕事をもう一度行います。
-        // 保存中の 1 件だけが使う項目（downloadId など）は、次に始めるときに pump() が付け直します。
+        // 保存中の仕事だけが使う項目（downloadId など）は、次に始めるときに pump() が付け直します。
         state.jobs.unshift({ ...job, attempt: job.attempt + 1, notBefore: Date.now() + RETRY_WAIT[job.attempt] });
         persist();
         pump();
@@ -752,34 +865,46 @@ const finish = async (job, error) => {
     const saved = outcome === "done" && job.key ? { key: job.key, index: job.index, total: job.total } : undefined;
     if (saved) record(history[job.ctx], saved.key, saved.index, saved.total);
 
+    // 失敗の記録: 失敗したら番号のビットを立て、保存できたら消します（取り消しはどちらもしません）。
+    // 変わったときだけ、新しいビットをタブへ知らせます。
+    let failed;
+    if (job.key && outcome !== "canceled") {
+        const mask = markFailure(failures[job.ctx], job.key, job.index, outcome === "failed");
+        if (mask !== null) failed = { key: job.key, mask };
+    }
+
     tally(state, job.ctx, {
         pending: -1,
         done: outcome === "done" ? 1 : 0,
         failed: outcome === "failed" ? 1 : 0,
     });
     report(state, job, outcome);
-    notify(state, job.ctx, saved);
+    notify(state, job.ctx, saved, failed);
 
-    persist(saved ? job.ctx : undefined);
+    persist(saved || failed ? job.ctx : undefined);
     pump();
 };
 
 /**
  * 開始の途中で止められた仕事の、始まっていたダウンロードを探す。
  * 同じ URL で、その仕事を始めた時刻より後に始まったもののうち、いちばん新しいものです。
+ * 同じ URL の仕事がほかにも保存中のことがある（同じボタンを続けて押したなど）ので、
+ * ほかの仕事がすでに受け持っているダウンロードは選びません。
  *
  * @param {Job} job
+ * @param {Job[]} active - 保存中の仕事
  * @returns {Promise<number|null>} ダウンロード ID。見つからなければ null
  */
-const adopt = async (job) => {
+const adopt = async (job, active) => {
     const items = await chrome.downloads.search({
         url: job.url,
         startedAfter: new Date(job.since - 1000).toISOString(),
     }).catch(() => []);
 
+    const taken = new Set(active.map((other) => other.downloadId));
     let best = null;
     for (const item of items) {
-        if (typeof item?.id !== "number") continue;
+        if (typeof item?.id !== "number" || taken.has(item.id)) continue;
         if (!best || Date.parse(item.startTime) > Date.parse(best.startTime)) best = item;
     }
     return best ? best.id : null;
@@ -789,23 +914,23 @@ const adopt = async (job) => {
  * 保存中の 1 件の様子を確かめる。
  * downloads.onChanged を取りこぼした場合や、受信が止まったままの場合に備えた見回りです。
  *
+ * @param {Job} job - 保存中の列（state.active）に入っている仕事
  * @returns {Promise<void>}
  */
-const watch = async () => {
+const check = async (job) => {
     const { state } = await load();
-    const job = state.active;
-    if (!job) return pump();
+    if (!state.active.includes(job)) return; // ほかの処理で片付いた
 
     if (job.downloadId === null) {
         // 開始の返事を待っている最中（保存ダイアログが開いているなど）なら、そのまま待ちます。
-        if (starting) return;
+        if (starting.has(job)) return;
 
         // 誰も待っていないのに ID が無いのは、開始の途中でバックグラウンドが止められた場合です。
         // ダウンロード自体は始まっていることがあるので（保存ダイアログで保存先を選んだ後など）、
         // すぐにやり直すと同じファイルが二重に保存されたり、ダイアログが二重に出たりします。
         // そこで、始まったダウンロードを探して引き継ぎ、猶予を過ぎても見つからなければやり直します。
-        const found = await adopt(job);
-        if (state.active !== job) return; // 探している間に、ほかの処理で片付いた
+        const found = await adopt(job, state.active);
+        if (!state.active.includes(job) || job.downloadId !== null) return; // 探している間に、ほかの処理で片付いた
         if (found === null) {
             if (Date.now() - job.since > (job.saveAs ? SAVE_AS_GRACE : START_GRACE)) await finish(job, "LOST");
             return;
@@ -815,6 +940,7 @@ const watch = async () => {
     }
 
     const [item] = await chrome.downloads.search({ id: job.downloadId }).catch(() => []);
+    if (!state.active.includes(job)) return;
 
     if (!item) return finish(job, "NOT_FOUND");
     if (item.state === "complete") return finish(job, "");
@@ -830,6 +956,20 @@ const watch = async () => {
     if (Date.now() - job.since > STALL_LIMIT) return finish(job, "TIMEOUT");
 };
 
+/**
+ * 保存中のすべての仕事を見回り、空いている枠があれば次を始める。
+ * 起こし直された直後（読み戻した状態の続き）にも、ここで保存を再開します。
+ *
+ * @returns {Promise<void>}
+ */
+const watch = async () => {
+    const { state } = await load();
+
+    // 見回りの途中で列が変わる（終わったものが外れる）ので、写しをたどります。
+    await Promise.all([...state.active].map(check));
+    pump();
+};
+
 // ==================================================================
 // ブラウザからのイベント
 // （Service Worker では、リスナーは必ずファイルの一番外側で登録します。
@@ -843,18 +983,16 @@ chrome.downloads.onChanged.addListener(async (delta) => {
     if (now !== "complete" && now !== "interrupted") return;
 
     const { state } = await load();
-    const job = state.active;
-    if (!job) return;
 
-    // 開始の途中で止められた仕事（ID がまだ無い）のダウンロードかもしれないので、見回りで引き継ぎます。
-    // そうしないと、次の見回り（最大 30 秒後）まで、次の保存へ進めません。
-    if (job.downloadId === null) {
-        if (!starting) watch();
+    const job = state.active.find((active) => active.downloadId === delta.id);
+    if (job) {
+        finish(job, now === "complete" ? "" : delta.error?.current ?? "INTERRUPTED");
         return;
     }
-    if (job.downloadId !== delta.id) return;
 
-    finish(job, now === "complete" ? "" : delta.error?.current ?? "INTERRUPTED");
+    // 開始の途中で止められた仕事（ID がまだ無い）のダウンロードかもしれないので、見回りで引き継ぎます。
+    // そうしないと、次の見回り（最大 30 秒後）まで、その仕事の枠が空きません。
+    if (state.active.some((active) => active.downloadId === null && !starting.has(active))) watch();
 });
 
 /** 30 秒ごとの見回り */
@@ -872,18 +1010,20 @@ chrome.windows.onRemoved.addListener(async () => {
     const windows = await chrome.windows.getAll().catch(() => null);
     if (!windows || windows.some((w) => w.incognito)) return;
 
-    const { state, history } = await load();
+    const { state, history, failures } = await load();
 
     // シークレット側に何も残っていなければ、消すものも書き出すものもありません。
     // このイベントは通常ウィンドウを閉じたときにも届き、ほとんどの場合はここで終わります。
     const counts = state.counts.i;
     const used = Object.keys(history.i).length > 0
+        || Object.keys(failures.i).length > 0
         || state.jobs.some((job) => job.ctx === "i")
         || Object.values(state.batches).some((batch) => batch.ctx === "i")
         || counts.pending + counts.done + counts.failed + counts.hideAt > 0;
     if (!used) return;
 
     history.i = {};
+    failures.i = {};
     state.jobs = state.jobs.filter((job) => job.ctx !== "i");
     for (const [id, batch] of Object.entries(state.batches)) {
         if (batch.ctx === "i") delete state.batches[id];
@@ -915,10 +1055,12 @@ const HANDLERS = {
      * @param {object} message.post - 投稿情報（core.js の PostInfo）
      * @param {object[]} message.items - 保存するメディア（core.js の MediaItem に、投稿内の番号 index を足したもの）
      * @param {number} message.total - 投稿内のメディア総数
+     * @param {number[]} [message.missing] - 保存しようとしたが、ページで URL を得られなかったメディアの番号。
+     *   保存には進めず、「失敗」として数えて記録します（items が空でも受け付けます）
      * @param {chrome.runtime.MessageSender} sender
      * @returns {Promise<{accepted: number, rejected: number}|null>} バッチ ID が不正なら null
      */
-    download: async ({ batch, post, items, total }, sender) => {
+    download: async ({ batch, post, items, total, missing }, sender) => {
         if (typeof batch !== "string" || !BATCH_ID.test(batch)) return null;
 
         const ctx = ctxOf(sender);
@@ -938,10 +1080,21 @@ const HANDLERS = {
         // 1 回の依頼で受け付ける数には上限を設けます（超えた分は「失敗」に数えます）。
         // ページ側のスクリプトに偽のメディア一覧を差し込まれても、際限なく保存が始まらないようにするためです。
         const jobs = [];
+
+        // 失敗として記録する番号（受け付けなかったもの・ページで URL を得られなかったもの）。
+        // 番号が総数の範囲にあるものだけを記録します（範囲外の番号は、どのボタンにも当たらないため）。
+        const failedIndexes = new Set();
+        const isIndex = (index) => Number.isInteger(index) && index >= 0 && index < count;
+        const lost = Array.isArray(missing) ? missing.slice(0, MAX_ITEMS).filter(isIndex) : [];
+        for (const index of lost) failedIndexes.add(index);
+
         for (const item of list.slice(0, MAX_ITEMS)) {
             // 番号が総数の範囲に無いもの、保存してよい URL でないものは受け付けません。
-            if (!Number.isInteger(item?.index) || item.index < 0 || item.index >= count) continue;
-            if (typeof item.url !== "string" || item.url.length > MAX_URL_LENGTH || !isMediaUrl(item.url)) continue;
+            if (!isIndex(item?.index)) continue;
+            if (typeof item.url !== "string" || item.url.length > MAX_URL_LENGTH || !isMediaUrl(item.url)) {
+                failedIndexes.add(item.index);
+                continue;
+            }
 
             // ファイル名に使うメディアの情報。{n} は 1 始まりなので、番号に 1 を足します。
             const media = {
@@ -965,19 +1118,28 @@ const HANDLERS = {
                 attempt: 0,
             });
         }
-        const rejected = list.length - jobs.length;
+        const rejected = list.length - jobs.length + lost.length;
 
-        const { state } = await load();
+        const { state, failures } = await load();
+
+        // 受け付けなかったもの・URL を得られなかったものを、失敗の記録に残します。
+        let failed;
+        if (key && failedIndexes.size > 0) {
+            let mask = null;
+            for (const index of failedIndexes) mask = markFailure(failures[ctx], key, index, true) ?? mask;
+            if (mask !== null) failed = { key, mask: failures[ctx][key] >>> 0 };
+        }
+
         state.jobs.push(...jobs);
         if (jobs.length > 0) {
             state.batches[batch] = { tab: sender.tab?.id, ctx, left: jobs.length, done: 0, failed: rejected };
         }
-        if (list.length > 0) {
+        if (jobs.length + rejected > 0) {
             tally(state, ctx, { pending: jobs.length, failed: rejected });
-            notify(state, ctx);
+            notify(state, ctx, undefined, failed);
         }
 
-        persist();
+        persist(failed ? ctx : undefined);
         pump();
 
         return { accepted: jobs.length, rejected };
@@ -989,21 +1151,47 @@ const HANDLERS = {
      *
      * @param {{site?: unknown}} message - site は "x" などのサイト名
      * @param {chrome.runtime.MessageSender} sender
-     * @returns {Promise<{counts: object, history: Record<string, number>}>}
+     * @returns {Promise<{counts: object, history: Record<string, number>, failed: Record<string, number>}>}
      */
     smdState: async ({ site }, sender) => {
         const ctx = ctxOf(sender);
-        const { state, history } = await load();
+        const { state, history, failures } = await load();
 
-        const own = {};
-        if (typeof site === "string" && site) {
-            const prefix = `${site}:`;
-            const all = history[ctx];
-            for (const key in all) {
-                if (key.startsWith(prefix)) own[key] = all[key];
+        /** 記録のうち、このサイトの分だけを写す */
+        const pick = (all) => {
+            const own = {};
+            if (typeof site === "string" && site) {
+                const prefix = `${site}:`;
+                for (const key in all) {
+                    if (key.startsWith(prefix)) own[key] = all[key];
+                }
             }
-        }
-        return { counts: state.counts[ctx], history: own };
+            return own;
+        };
+        return { counts: state.counts[ctx], history: pick(history[ctx]), failed: pick(failures[ctx]) };
+    },
+
+    /**
+     * 画面左下のカウンターを閉じる（失敗があって出しっぱなしになっているものを、利用者が閉じたとき）。
+     * 保存中のものがあれば失敗の数だけを 0 に戻し（カウンターは保存が終わると、いつもどおり消えます）、
+     * 無ければ数をすべて 0 に戻して消します。同じ種類のウィンドウのタブすべてで、同時に閉じます。
+     * ボタンの「失敗」の見た目（失敗の記録）はそのまま残します。保存し直して成功すれば消えます。
+     *
+     * @param {object} _message
+     * @param {chrome.runtime.MessageSender} sender
+     * @returns {Promise<boolean>}
+     */
+    smdDismiss: async (_message, sender) => {
+        const ctx = ctxOf(sender);
+        const { state } = await load();
+        const c = state.counts[ctx];
+
+        if (c.pending > 0) c.failed = 0;
+        else Object.assign(c, freshCounts());
+
+        notify(state, ctx);
+        persist();
+        return true;
     },
 
     /**

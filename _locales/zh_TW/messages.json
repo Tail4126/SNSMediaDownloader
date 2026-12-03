@@ -1,7 +1,6 @@
 {
     "extName": { "message": "SNS Media Downloader" },
     "extDesc": { "message": "從 X（推特）、Bluesky、Poipiku、Privatter、Privatter+、Skeb 與 Niconico 靜畫的個別貼文直接下載圖片與影片" },
-    "actionTitle": { "message": "檔名設定" },
     "labelFile": { "message": "檔名" },
     "placeholderList": { "message": "預留位置一覽" },
     "labelConflict": { "message": "檔名重複時" },
@@ -25,7 +24,9 @@
     "counterPending": { "message": "等待" },
     "counterDone": { "message": "完成" },
     "counterFailed": { "message": "失敗" },
+    "counterClose": { "message": "關閉" },
     "titleSaved": { "message": "$1（已儲存）" },
+    "titleFailed": { "message": "$1（失敗，點擊重新儲存）" },
     "btnMainTitle": { "message": "儲存媒體" },
     "btnItemTitle": { "message": "僅儲存第 $1 個" },
     "grpPost": { "message": "作者・貼文" },

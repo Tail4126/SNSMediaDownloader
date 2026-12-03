@@ -43,10 +43,13 @@ Saving one image from a post is a right-click away. Everything past that gets te
   saves its media at the same time.
   **Off by default**; turn it on in settings when you want it.
 * 📊 **Progress and saved state at a glance** — a counter in the bottom-left corner shows
-  *Pending* and *Done* (and *Failed*, if anything failed). Buttons for media you've saved turn into
-  a green check mark, and stay that way across page changes and reloads until you close the browser.
+  *Pending* and *Done* (and *Failed*, if anything failed — in which case it stays up until you close
+  it). Buttons for media you've saved turn into a green check mark, and ones that failed into a red
+  "!", and stay that way across page changes and reloads until you close the browser.
 * 🏷️ **Filename templates** — 24 placeholders, subfolders, conditional blocks, per-variable length
   limits, and a live preview of nine sample posts while you type.
+* ⚡ **Three downloads at once** — files are saved three at a time, so a ten-image post or several
+  posts in a row finish sooner (one at a time when the save dialog is set to always show).
 * 🔁 **Failed transfers are retried** — up to three times, with a growing pause between attempts.
   Anything that still won't come down is reported as an error and cleared away, rather than left in
   your download folder as a broken file.
@@ -126,10 +129,15 @@ Progress is shown by a counter in the bottom-left corner of the page.
 
 It counts files, not posts, and it's the total across every open tab. Saves started by a button and
 saves started by a like are counted the same way. **Five seconds** after *Pending* reaches zero the
-counter fades out, and *Done* and *Failed* reset to zero. If another save starts within those five
-seconds, the counter stays up and keeps its numbers.
+counter fades out, and *Done* resets to zero. If another save starts within those five seconds, the
+counter stays up and keeps its numbers.
 
-Clicks pass straight through the counter, so whatever the site has underneath it (the account
+**If anything failed, the counter doesn't go away on its own.** It gets a red outline and a close (×)
+button at its right end, and stays up — adding any further saves to the same totals — until you close
+it. Closing it hides the counter in every open tab at once and resets the numbers (if something is
+still saving, only *Failed* is reset and the counter fades out as usual once the queue empties).
+
+Clicks pass straight through the counter (all but the × button), so whatever the site has underneath it (the account
 switcher, for instance) still works. On narrow, phone-sized layouts it sits above the bottom
 navigation bar.
 
@@ -146,6 +154,20 @@ Once a media item has been saved, its buttons change:
   at a glance which images in a set you've already saved.
 * **The main button** turns into a check mark when every item in the post is saved. When only some
   are, its count badge reads like `2/4`.
+
+### Failed-state buttons
+
+A media item that still failed after retrying — or whose URL couldn't be found when you tried to save
+it — gets a **red circle with an exclamation mark** on its buttons:
+
+* **Item buttons** turn red and stay visible without hovering, so you can see which ones failed.
+* **The main button** turns into a red "!" while any item in the post is still failed (it stays a
+  check mark if everything has been saved).
+
+Press a failed button to try again; once that item saves, the mark is replaced by the check mark.
+Closing the save dialog or cancelling from the browser's download list isn't a failure. The marks
+survive navigation and reloads like the saved state, are cleared when you close the browser, and stay
+on the buttons when you close the counter.
 
 A checked button still works — press it and the file is saved again. The record is kept per post ID
 and item number, so the same post shows the same state when it turns up as a repost or in another
@@ -374,13 +396,17 @@ down to `video/mp4` and sorted by bitrate, keeping the highest. The result is po
 content script with `postMessage`, which validates it before caching. Because scripts on the page
 can post messages of the same shape, only `https` URLs on `pbs.twimg.com` / `video.twimg.com` and
 image / MP4 extensions are accepted. Media that couldn't be converted stays in the list as `null`,
-so item numbers keep lining up with what's on screen. The cache is keyed by post ID *and* by video ID — the latter can be
-recovered from a thumbnail's `poster` attribute when the post ID isn't reachable.
+so item numbers keep lining up with what's on screen. The cache is keyed by post ID, by video ID and by video thumbnail name — the latter two can be
+recovered from a thumbnail's `poster` attribute when the post ID isn't reachable (the video ID from
+the older `…/amplify_video_thumb/{id}/…` form, the name from the newer `pbs.twimg.com/media/{name}.jpg`
+form X has been using since around 2026).
 
 If the interceptor missed the response — you opened the page on a permalink, or the entry was
 served before the script ran — `scrapeDom()` takes over and reconstructs what it can from the
 DOM: `name=orig` images, GIFs (whose real URL is derivable from the thumbnail name), and any
-video whose `src` isn't a blob.
+video whose `src` isn't a blob. Because newer video thumbnails look exactly like photo URLs, nothing
+inside a video player is ever treated as a photo — a video whose real URL can't be found counts as
+missing rather than having its thumbnail saved in its place.
 
 ### Bluesky — the URL already contains everything
 
@@ -388,6 +414,10 @@ No interception needed. A Bluesky image URL is
 `cdn.bsky.app/img/feed_…/plain/{did}/{cid}@jpeg`, and a video poster is
 `video.bsky.app/watch/{did}/{cid}/…`. The DID identifies the account permanently and the CID
 identifies the file by its content, which is all `com.atproto.sync.getBlob` needs.
+
+Since 2026 a post can carry up to ten images (five or more show as a carousel; the record type is
+`app.bsky.embed.gallery`). Every carousel image is in the DOM, so each gets an item button just like
+the four-image grid.
 
 What the DOM *doesn't* give you is the post text, the timestamp, the true MIME type, or the
 resolution. So when you press save, the extension calls `app.bsky.feed.getPosts` **once** and
@@ -574,8 +604,10 @@ left off whenever it's woken**:
   time doesn't matter, so a big video on a slow line still gets to finish. A transfer given up on
   this way is left in place, since the user may simply have paused it.
 
-Saves run **one at a time**, even across posts. Parallel transfers fail more often, and with
-*Always show the save dialog* on they'd open a stack of dialogs at once. The background script also
+Up to **three saves run at the same time**, even across posts; each time one finishes, the next file
+from the head of the queue starts. It stops at three because more parallel transfers fail more often.
+With *Always show the save dialog* on, saves go one at a time instead, so a stack of dialogs never
+opens at once. A file waiting out a retry delay doesn't hold up the files queued behind it. The background script also
 checks every URL and file name itself: nothing but X's media hosts, Bluesky's `getBlob` and
 Poipiku's `cdn.poipiku.com` and Privatter's `img_original` path on its CloudFront host and Privatter+'s `/img/{user number}/original/` path on `media.privatter.me` and Skeb's `/uploads/origins/` on `si.imgix.net` and `/uploads/outputs/` on `fcdn.skeb.jp` and Niconico's `/priv/` on `lohas.nicoseiga.jp` and `/thumb/{…}.webp` on `deliver.cdn.nicomanga.jp` are downloaded, and nothing is written outside the downloads folder. Anything rejected counts as failed.
 
@@ -600,8 +632,8 @@ The saved-media record lives in `storage.session`, shaped like `{ "x:1234567890"
 is `site:postId`, and the value is a single number: *media count × 2³² + a bit mask of the saved
 items*, where bit *n* is set once item *n* (zero-based) has been saved — so items 1 and 3 of four
 saved is `4 × 2³² + 0b101`. That's much lighter than an object or array per post, in memory, in
-messages and in writes (and it's why only posts with up to 32 media items are recorded; X and
-Bluesky both stop at four). A Poipiku post with more than 32 images still saves normally, it just
+messages and in writes (and it's why only posts with up to 32 media items are recorded; Bluesky
+stops at ten, and X has allowed more than four since 2026). A Poipiku post with more than 32 images still saves normally, it just
 never shows the saved state — and for the same reason, reacting to it again saves it again. It's capped at 3000 posts, oldest dropped first. A tab that has just
 loaded sends `smdState` to receive the current counter and the part of the record for its own site.
 

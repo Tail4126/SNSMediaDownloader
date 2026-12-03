@@ -1,7 +1,6 @@
 {
     "extName": { "message": "SNS Media Downloader" },
     "extDesc": { "message": "Téléchargez images et vidéos des publications X (Twitter), Bluesky, Poipiku, Privatter, Privatter+, Skeb et Niconico Seiga." },
-    "actionTitle": { "message": "Paramètres du nom de fichier" },
     "labelFile": { "message": "Nom de fichier" },
     "placeholderList": { "message": "Liste des variables" },
     "labelConflict": { "message": "Si le fichier existe" },
@@ -25,7 +24,9 @@
     "counterPending": { "message": "En attente" },
     "counterDone": { "message": "Terminés" },
     "counterFailed": { "message": "Échecs" },
+    "counterClose": { "message": "Fermer" },
     "titleSaved": { "message": "$1 (enregistré)" },
+    "titleFailed": { "message": "$1 (échec — cliquez pour réessayer)" },
     "btnMainTitle": { "message": "Enregistrer les médias" },
     "btnItemTitle": { "message": "Enregistrer uniquement l'élément $1" },
     "grpPost": { "message": "Auteur et publication" },
