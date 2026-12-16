@@ -203,7 +203,8 @@ API キーも、外部サービスも、ZIP の解凍も、「この投稿を当
 
 * **引用投稿。** 引用先のメディアは引用先の投稿のものなので、両サイトとも除外しています。
   引用元の投稿を開けば、そちらに専用のボタンが出ます。
-* **リンクカードのプレビュー画像**（X の `card.*`、Bluesky の `<a href="http…">` 内の画像）。
+* **リンクカードのプレビュー画像**（X の `card.*` と、新しい画面の作りで別のタブで開く外部リンク、
+  Bluesky の `<a href="http…">` 内の画像）。
 * **Tenor などの外部 GIF 埋め込み。** サイト自身がホストしているファイルではないためです。
 * **X 以外のライトボックス（画像の拡大表示）。** X 以外のサイトの拡大表示にはボタンを出しません。投稿側のボタンを
   使ってください。X の拡大表示には、画像の下にメインボタン（全件の保存）だけを出します（1 件ずつ切り替えて
@@ -367,7 +368,9 @@ blob URL は「ページが既にメモリ上に持っているデータ」へ�
 `window.fetch` を差し替えられる唯一の場所）で動き、`fetch` と `XMLHttpRequest` をモンキーパッチします。
 `/graphql/` または `/i/api/` 宛ての通信について、レスポンスを `clone()` してから
 （本体は 1 回しか読めないので、X 自身の取り分を残す必要があります）JSON を再帰的に走査し、
-`extended_entities.media` を伴う `rest_id` / `id_str` をすべて拾います。
+メディアの一覧を伴う `rest_id` / `id_str` をすべて拾います。メディアの一覧は、2026 年 12 月ごろからの形では
+投稿のすぐ下の `media_entities2`（このとき `legacy.entities.media` は中身の無い抜け殻です）、古い形では
+`legacy` の下の `extended_entities.media` です。
 
 X は API の応答を大量に受け取るので、この処理はすべて X の画面表示の上乗せになります。
 そこで、応答はまず文字列のまま受け取り、`"media_url_https"` を含まないもの（通知の件数や設定など、
@@ -390,6 +393,14 @@ URL は `pbs.twimg.com` / `video.twimg.com` の https、拡張子は画像と mp
 サムネイル名から実体 URL を復元できる GIF、そして `src` が blob ではない動画です。
 新しい形の動画のサムネイルは静止画と同じ URL の形なので、動画の再生欄の中にあるものは静止画として扱いません
 （実体が分からない動画は、サムネイルを「写真」として保存してしまわないよう、取れなかったものとして数えます）。
+
+2026 年 12 月ごろ、X の画面は新しい作りに変わり、アダプタが目印にしていた `data-testid` がほとんど無くなりました。
+今は新しい目印（操作バーと画像のリンクの `data-engagement-action`、タイムラインの投稿の `{id}-author`・`{id}-time`・
+`{id}-text` の id、動画の再生欄の `data-press-control`、画像の拡大表示の `data-slot="xds-modal-surface"`）を読み、
+切り替えが段階的に行われる場合に備えて古いセレクタも残しています。新しい作りでは、リポストは元の投稿をもう 1 つの
+`<article>` で包み、引用された投稿も引用の枠（`div[role="link"]`）の中の `<article>` になるので、
+いちばん外側の `<article>` だけを投稿 1 件として扱います。また `<time datetime>` が無いので、投稿日時は
+投稿 ID（ミリ秒までの時刻が入っています）から求めます。
 
 ### Bluesky — URL の中に必要な情報がすべて入っている
 
@@ -497,8 +508,8 @@ Skeb（`skeb.jp`）は、ページを読み込み直さずに画面を切り替�
 拡張子は URL から分からないので、画像の種類だけを `HEAD` で尋ねます。
 
 ニコニコ漫画のエピソードのページ（`manga.nicovideo.jp/watch/mg{番号}`）では、各ページの画像
-（`deliver.cdn.nicomanga.jp/thumb/{…}.webp`、遅れて読み込む前は `data-original`）が署名付きなので、
-ページにある URL をそのまま保存します。作者は「作品情報」の作者へのリンク（`/manga/list?user_id=…`）から読みます。
+（`deliver.cdn.nicomanga.jp/thumb/{画像の番号}p?{数字}`。中身は JPEG で、遅れて読み込む前は `data-original`。
+2026 年 12 月ごろまでは署名付きの `/thumb/{…}.webp`）は、ページにある URL をそのまま保存します。作者は「作品情報」の作者へのリンク（`/manga/list?user_id=…`）から読みます。
 
 `{id}` には、イラストは `im`、漫画は `mg` を付けたままの作品 ID を入れます（番号が別々に振られているため）。
 投稿日時はページの日本時間の表記を `+09:00` として読みます。メインボタンは、作品の上の欄の投稿日時の右横に置きます。
@@ -538,9 +549,10 @@ X と Bluesky はスクロールに応じてタイムラインを作り替え続
 
 ### いいねボタンの見張り方
 
-いいねボタンは、実は 1 つではなく 2 つあります。X はいいね済みになると
-`data-testid="like"` が `data-testid="unlike"` に入れ替わり、Bluesky も同様に
-`likeBtn` と `unlikeBtn` に分かれます。アダプタには前者だけを渡しているため、
+いいねボタンは、実は 1 つではなく 2 つあります。X の新しい画面の作りでは、いいね済みになると
+ボタンに `aria-pressed="true"` が付き（古い作りでは `data-testid="like"` が `data-testid="unlike"` に
+入れ替わっていました）、Bluesky も同様に `likeBtn` と `unlikeBtn` に分かれます。アダプタには
+いいねしていない状態に当てはまるセレクタだけを渡しているため、
 「いいねなら保存、取り消しなら何もしない」が、状態を自前で覚えることなく
 セレクタだけで決まります。ポイピクにはいいねが無く、何度でも送れる絵文字リアクションだけなので、
 リアクションのボタンはすべて対象にしています。2 回目のリアクションで同じファイルを保存し直さないのは、
@@ -580,7 +592,7 @@ API を呼んでいるだけでは延長されません。そのため「保存�
 「常に保存ダイアログを表示する」がオンのときは、ダイアログが一度に何枚も開かないよう、1 件ずつ順番に行います。
 再試行の待ち時間に入ったものがあっても、その後ろのファイルは先に保存を始めます。
 保存先の URL とファイル名はバックグラウンド側でも検証し、X のメディア配信ホスト、Bluesky の
-`getBlob`、ポイピクの `cdn.poipiku.com`、Privatter の CloudFront 上の `img_original`、Privatter+ の `media.privatter.me` 上の `/img/{ユーザー番号}/original/`、Skeb の `si.imgix.net` 上の `/uploads/origins/` と `fcdn.skeb.jp` 上の `/uploads/outputs/`、ニコニコ静画の `lohas.nicoseiga.jp` 上の `/priv/`、ニコニコ漫画の `deliver.cdn.nicomanga.jp` 上の `/thumb/{…}.webp` 以外の URL や、ダウンロードフォルダの外を指すファイル名は保存しません。
+`getBlob`、ポイピクの `cdn.poipiku.com`、Privatter の CloudFront 上の `img_original`、Privatter+ の `media.privatter.me` 上の `/img/{ユーザー番号}/original/`、Skeb の `si.imgix.net` 上の `/uploads/origins/` と `fcdn.skeb.jp` 上の `/uploads/outputs/`、ニコニコ静画の `lohas.nicoseiga.jp` 上の `/priv/`、ニコニコ漫画の `deliver.cdn.nicomanga.jp` 上の `/thumb/{画像の番号}p`（古い形は `/thumb/{…}.webp`）以外の URL や、ダウンロードフォルダの外を指すファイル名は保存しません。
 弾いたものは失敗として数えます。
 
 失敗したものは再試行します。回数は 3 回、待ち時間は 0.3 秒 → 0.8 秒 → 1.5 秒です。

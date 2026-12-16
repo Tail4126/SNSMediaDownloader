@@ -14,8 +14,9 @@
  * 転送先が別のホストで、ページからは応答を読めないため、content script からは送りません。
  *
  * 【漫画】
- * 各ページの画像（deliver.cdn.nicomanga.jp/thumb/{…}.webp）は署名付きで、ページに書かれている
- * URL をそのまま保存します（表示されている大きさ・形式のまま）。通信は追加しません。
+ * 各ページの画像（deliver.cdn.nicomanga.jp/thumb/{画像の番号}p?{数字}。2026 年 12 月ごろまでは
+ * /thumb/{署名付きの URL を符号化した文字列}.webp）は、ページに書かれている URL をそのまま保存します
+ * （表示されている大きさ・形式のまま）。通信は追加しません。
  * 画像を遅れて読み込むため、まだ読み込まれていない画像は data-original に URL があります。
  * ==================================================================
  */
@@ -44,8 +45,17 @@
     /** 作品 1 件のコンテナ */
     const POST_ROOT = "article#detail";
 
-    /** 漫画のページの画像の URL の形 */
-    const MANGA_IMAGE_URL = /^https:\/\/deliver\.cdn\.nicomanga\.jp\/thumb\/[\w-]+\.webp$/;
+    /**
+     * 漫画のページの画像の URL の形。
+     *   新しい形（2026 年 12 月ごろから）… /thumb/{画像の番号}p?{数字}。中身は JPEG です（後ろの数字は署名ではなく、
+     *     作品ごとに同じ値です。ページに書かれている URL のまま保存します）
+     *   古い形 … /thumb/{署名付きの URL を符号化した文字列}.webp
+     * DRM 付きの配信（drm.cdn.nicomanga.jp）の画像は、どちらにも当てはまりません（ボタンを付けません）。
+     */
+    const MANGA_IMAGE_URL = /^https:\/\/deliver\.cdn\.nicomanga\.jp\/thumb\/(?:\d+p(?:\?\w*)?|[\w-]+\.webp)$/;
+
+    /** 古い形（WebP）の画像の URL か */
+    const WEBP_URL = /\.webp$/;
 
     /** イラストの縮小版の URL の形（読み込み済みかどうかの確認に使う） */
     const ILLUST_THUMB_URL = /^https:\/\/lohas\.nicoseiga\.jp\/thumb\/\d+i(?:\?.*)?$/;
@@ -178,7 +188,7 @@
     const getManga = async (root) => mangaPages(root).map(({ img, url, id }) => ({
         kind: "photo",
         url,
-        ext: "webp",
+        ext: WEBP_URL.test(url) ? "webp" : "jpg",
         id,
         // 読み込み済みなら、実際の画像の大きさ（読み込む前は 0 なので空にします）
         res: img.naturalWidth ? `${img.naturalWidth}x${img.naturalHeight}` : "",

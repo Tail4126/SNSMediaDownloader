@@ -263,8 +263,10 @@
  * X の画像の拡大表示は、背景がいつも黒で、操作バーのアイコンは白です。
  * メインボタンも同じ白にして、隣のボタンに並べたときに沈んで見えないようにします。
  * 右側の会話欄（<article> の中）は、ふだんのテーマの色のままなので対象にしません。
+ * 拡大表示は、新しい作り（2026 年 12 月ごろから）は data-slot="xds-modal-surface"、古い作りは aria-modal="true" の
+ * ダイアログです（sites/x/content.js の VIEWER と同じ）。
  */
-[data-smd-site = "x"] [aria-modal = "true"] .smd-button:not(article .smd-button)
+[data-smd-site = "x"] [role = "dialog"]:is([data-slot = "xds-modal-surface"], [aria-modal = "true"]) .smd-button:not(article .smd-button)
 {
   --smd-idle: rgb(255, 255, 255);
 }

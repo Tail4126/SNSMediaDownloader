@@ -117,10 +117,16 @@
             return;
         }
 
-        // 投稿 ID は rest_id か id_str に、メディアは legacy の下にあることが多いです。
+        // 投稿 ID は rest_id か id_str にあります。メディアの一覧は 2 か所のどちらかです。
+        //   新しい形（2026 年 12 月ごろから）… 投稿のすぐ下の media_entities2。
+        //     このとき legacy.entities.media は expanded_url だけの抜け殻なので、使いません。
+        //   古い形 … legacy の下の extended_entities（動画情報を含む）か entities。
+        // 中身（type・media_url_https・video_info・id_str）の形は、どちらも同じです。
         const id = node.rest_id ?? node.id_str;
         const source = node.legacy ?? node;
-        const raw = (source.extended_entities ?? source.entities)?.media; // extended_entities のほうが動画情報を含む
+        const raw = Array.isArray(node.media_entities2) && node.media_entities2.length > 0
+            ? node.media_entities2
+            : (source.extended_entities ?? source.entities)?.media;
 
         if (typeof id === "string" && Array.isArray(raw)) {
             // 変換できなかったものも null のまま残し、画面上の並びと番号をそろえます。
