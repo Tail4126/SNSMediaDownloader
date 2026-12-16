@@ -1,6 +1,6 @@
 # Privacy Policy / プライバシーポリシー
 
-**Last updated / 最終更新:** 2026-10-17
+**Last updated / 最終更新:** 2026-12-17
 
 > **Note on Language / 言語に関する注記**
 > このポリシーは英語で書いたものが正式版で、日本語訳は参考用です。両者の内容にズレがあった場合は英語版を優先します。
@@ -98,7 +98,7 @@ be saved, and the counter shown in the corner of the page. Browsers stop an idle
 at any time, and keeping these here is what lets a save carry on from where it was. For each waiting
 file, the list holds:
 
-* its download URL (an X media URL, a Bluesky `getBlob` URL, a signed `cdn.poipiku.com` image URL, a Privatter `img_original` image URL, a Privatter+ `media.privatter.me` original-image URL, a signed Skeb `si.imgix.net` image URL or `fcdn.skeb.jp` video / audio URL, a signed Niconico Seiga `lohas.nicoseiga.jp` full-size image URL, or a signed Niconico Manga `deliver.cdn.nicomanga.jp` page image URL);
+* its download URL (an X media URL, a Bluesky `getBlob` URL, a signed `cdn.poipiku.com` image URL, a Privatter `img_original` image URL, a Privatter+ `media.privatter.me` original-image URL, a signed Skeb `si.imgix.net` image URL or `fcdn.skeb.jp` video / audio URL, a signed Niconico Seiga `lohas.nicoseiga.jp` full-size image URL, or a Niconico Manga `deliver.cdn.nicomanga.jp` page image URL);
 * the file name built from your template — which includes the author's name, the post ID or the
   post's text only if your template uses them;
 * the post ID and item number, and the save options (what to do on a name clash, whether to show
@@ -392,7 +392,7 @@ Bluesky では、まともなファイル名を作るためのメタ情報を、
 ここに置いておくことで、止められても保存を続きから再開できるようにしています。
 保存待ちの 1 件ごとに持つのは次の情報です。
 
-* ダウンロード元の URL（X のメディア URL、Bluesky の `getBlob` の URL、ポイピクの `cdn.poipiku.com` の署名付き画像 URL、Privatter の `img_original` の画像 URL、Privatter+ の `media.privatter.me` の原寸画像 URL、Skeb の `si.imgix.net` の署名付き画像 URL か `fcdn.skeb.jp` の署名付き動画・音声 URL、ニコニコ静画の `lohas.nicoseiga.jp` の署名付き原寸画像 URL、またはニコニコ漫画の `deliver.cdn.nicomanga.jp` の署名付きページ画像 URL）
+* ダウンロード元の URL（X のメディア URL、Bluesky の `getBlob` の URL、ポイピクの `cdn.poipiku.com` の署名付き画像 URL、Privatter の `img_original` の画像 URL、Privatter+ の `media.privatter.me` の原寸画像 URL、Skeb の `si.imgix.net` の署名付き画像 URL か `fcdn.skeb.jp` の署名付き動画・音声 URL、ニコニコ静画の `lohas.nicoseiga.jp` の署名付き原寸画像 URL、またはニコニコ漫画の `deliver.cdn.nicomanga.jp` のページ画像 URL）
 * テンプレートから組み立てた保存先のファイル名（テンプレートで使っている場合に限り、
   投稿者の名前・投稿 ID・本文を含みます）
 * 投稿 ID と何枚目か、保存時の設定（同名時の動作、保存ダイアログを出すか）

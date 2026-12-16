@@ -89,11 +89,12 @@ const SEIGA_IMAGE_HOST = "lohas.nicoseiga.jp";
 const SEIGA_IMAGE_PATH = /^\/priv\/[0-9a-f]+\/\d+\/\d+$/;
 
 /**
- * ニコニコ漫画のページの画像の URL の形（deliver.cdn.nicomanga.jp の /thumb/{署名付きの URL を符号化した文字列}.webp）。
+ * ニコニコ漫画のページの画像の URL の形（deliver.cdn.nicomanga.jp の /thumb/{画像の番号}p。2026 年 12 月ごろまでは
+ * /thumb/{署名付きの URL を符号化した文字列}.webp）。
  * 同じホストの /thumb/mg_thumb/… や /material/… （作品のアイコンやバナー）は当てはまりません。
  */
 const MANGA_IMAGE_HOST = "deliver.cdn.nicomanga.jp";
-const MANGA_IMAGE_PATH = /^\/thumb\/[\w-]+\.webp$/;
+const MANGA_IMAGE_PATH = /^\/thumb\/(?:\d+p|[\w-]+\.webp)$/;
 
 /** ニコニコ静画のイラストの「原寸大で見る」のリンク先。ログインしていれば原寸画像のページへ転送されます */
 const SEIGA_SOURCE = "https://seiga.nicovideo.jp/image/source/";

@@ -210,7 +210,8 @@ than one you have to click for. A few details worth knowing:
 
 * **Quote posts.** Media inside the quoted post belongs to that post, not this one, so it's
   excluded on both sites. Open the quoted post itself and it gets its own button.
-* **Link-card previews** (`card.*` on X, `<a href="http…">` thumbnails on Bluesky).
+* **Link-card previews** (`card.*`, or in X's newer layout external links that open in a new tab, on X;
+  `<a href="http…">` thumbnails on Bluesky).
 * **External GIF embeds** such as Tenor — they aren't hosted by the site.
 * **The lightbox, except on X.** No buttons are injected into the full-screen image viewers of the
   other sites; use the buttons on the post itself. X's viewer gets only the main button (save every
@@ -381,7 +382,9 @@ So `sites/x/interceptor.js` runs in the **MAIN world** — the same JavaScript w
 which is the only place `window.fetch` can be wrapped — and monkey-patches `fetch` and
 `XMLHttpRequest`. For any request to `/graphql/` or `/i/api/`, it clones the response (the body
 can only be read once, and X needs its copy), walks the JSON recursively, and picks out every
-`rest_id` / `id_str` that has an `extended_entities.media` array next to it.
+`rest_id` / `id_str` that has a media array next to it — `media_entities2` directly on the post in the
+format X has been sending since December 2026 (where `legacy.entities.media` is left as an empty
+shell), or `extended_entities.media` under `legacy` in the older format.
 
 X receives a great many API responses, so all of this is extra work on top of rendering the page.
 The response is therefore read as text first, and anything that doesn't contain `"media_url_https"`
@@ -407,6 +410,16 @@ DOM: `name=orig` images, GIFs (whose real URL is derivable from the thumbnail na
 video whose `src` isn't a blob. Because newer video thumbnails look exactly like photo URLs, nothing
 inside a video player is ever treated as a photo — a video whose real URL can't be found counts as
 missing rather than having its thumbnail saved in its place.
+
+In December 2026 X moved to a new page layout and dropped almost every `data-testid` the adapter used
+to rely on. The adapter now reads the new markers — `data-engagement-action` on the action bar and on
+image links, `{id}-author` / `{id}-time` / `{id}-text` ids on timeline posts, `data-press-control` on
+video players, `data-slot="xds-modal-surface"` on the media viewer — and keeps the old selectors as
+a fallback in case the new layout is rolled out gradually. Two quirks of the new layout matter: a
+retweet wraps the original post in a second `<article>`, and a quoted post is also an `<article>`,
+nested inside the quote frame (`div[role="link"]`); only the outermost `<article>` counts as a post.
+The new layout has no `<time datetime>`, so the post date comes from the post ID, which encodes the
+time to the millisecond.
 
 ### Bluesky — the URL already contains everything
 
@@ -522,8 +535,8 @@ another host and the page isn't allowed to read the reply (CORS). The URL doesn'
 `HEAD` request asks for just that.
 
 On a Niconico Manga episode page (`manga.nicovideo.jp/watch/mg{number}`), each page image
-(`deliver.cdn.nicomanga.jp/thumb/{…}.webp`, held in `data-original` until it lazy-loads) is signed, so the URL
-on the page is saved as it is. The author comes from the author link under 作品情報 (`/manga/list?user_id=…`).
+(`deliver.cdn.nicomanga.jp/thumb/{image number}p?{number}`, a JPEG, held in `data-original` until it lazy-loads;
+until December 2026 it was a signed `/thumb/{…}.webp`) is saved from the URL on the page, as it is. The author comes from the author link under 作品情報 (`/manga/list?user_id=…`).
 
 `{id}` keeps the `im` / `mg` prefix, because illustrations and manga are numbered separately. The post date is
 read as Japan time. The main button goes right after the post date at the top. Save-on-like follows the
@@ -566,9 +579,10 @@ say — it tries again every half-second, up to six times, before giving up on t
 
 ### Watching the like button
 
-The like button is not one button but two: X swaps `data-testid="like"` for
-`data-testid="unlike"` once a post is liked, and Bluesky does the same with `likeBtn` and
-`unlikeBtn`. An adapter supplies only the first of the pair, which is what makes "like saves,
+The like button is not one button but two: X's newer layout marks a liked post's button
+`aria-pressed="true"` (the older one swapped `data-testid="like"` for `data-testid="unlike"`), and
+Bluesky does the same with `likeBtn` and `unlikeBtn`. An adapter supplies a selector for the
+not-yet-liked state only, which is what makes "like saves,
 unlike doesn't" fall out of the selector rather than out of extra state-tracking. Poipiku has no
 like, only emoji reactions that can be sent repeatedly, so every reaction button counts; the
 saved-media record is what stops a second reaction from saving the same files again.
@@ -609,7 +623,7 @@ from the head of the queue starts. It stops at three because more parallel trans
 With *Always show the save dialog* on, saves go one at a time instead, so a stack of dialogs never
 opens at once. A file waiting out a retry delay doesn't hold up the files queued behind it. The background script also
 checks every URL and file name itself: nothing but X's media hosts, Bluesky's `getBlob` and
-Poipiku's `cdn.poipiku.com` and Privatter's `img_original` path on its CloudFront host and Privatter+'s `/img/{user number}/original/` path on `media.privatter.me` and Skeb's `/uploads/origins/` on `si.imgix.net` and `/uploads/outputs/` on `fcdn.skeb.jp` and Niconico's `/priv/` on `lohas.nicoseiga.jp` and `/thumb/{…}.webp` on `deliver.cdn.nicomanga.jp` are downloaded, and nothing is written outside the downloads folder. Anything rejected counts as failed.
+Poipiku's `cdn.poipiku.com` and Privatter's `img_original` path on its CloudFront host and Privatter+'s `/img/{user number}/original/` path on `media.privatter.me` and Skeb's `/uploads/origins/` on `si.imgix.net` and `/uploads/outputs/` on `fcdn.skeb.jp` and Niconico's `/priv/` on `lohas.nicoseiga.jp` and `/thumb/{image number}p` (or the older `/thumb/{…}.webp`) on `deliver.cdn.nicomanga.jp` are downloaded, and nothing is written outside the downloads folder. Anything rejected counts as failed.
 
 Failures are retried — three times, waiting 0.3 s, then 0.8 s, then 1.5 s. Interruption reasons that
 can't change on a second attempt (a 404, a 403, no disk space, and so on) skip the retries and fail

@@ -9,6 +9,53 @@
 
 ## [未リリース]
 
+## [1.7.1] - 2026-12-17
+
+### 修正
+
+**X**
+
+- 2026 年 12 月ごろから X の画面が新しい作り（部品に `data-slot="xds-…"` が付くもの）に変わり、目印にしていた `data-testid` が
+  ほとんど無くなったため、**ボタンがまったく付かなくなっていた**。新しい作りの目印を読むようにした
+  （古い作りの目印も、切り替えが段階的に行われる場合に備えて残した）。
+  - 画像は `a[data-engagement-action="media"]`、動画の再生欄は `div[data-press-control][role="group"]`（中の再生位置のバーも
+    同じ形なので、入れ子の内側は除く）。GIF は再生欄の印もリンクも無い `<video>` だけなので、その親をメディア 1 件とする。
+  - 操作バーのボタンは `data-engagement-action`（`reply` / `like` など）。いいね済みかどうかは `aria-pressed` で表されるので、
+    いいね連動保存は `[data-engagement-action="like"] button:not([aria-pressed="true"])` を見る。
+  - タイムラインの投稿は、見出し・投稿日時のリンク・本文に `{id}-author` / `{id}-time` / `{id}-text` の id が付く。
+    投稿のページの新しい作りにはこれらが無いので、投稿へのリンクは後ろに `/photo/1` などが付かないもの、表示名は
+    投稿者のページへのリンクのうちアイコンでも `@ユーザー名` でもないもの、本文はリンクの外にある最初の `div[dir="auto"]` から読む。
+  - 新しい作りには `<time datetime>` が無いので、投稿日時は投稿 ID から求める（ミリ秒まで同じ時刻）。
+  - リポストは元の投稿をもう 1 つの `<article>` で包み、引用された投稿も引用の枠（`div[role="link"]`）の中の `<article>` に
+    なった。いちばん外側の `<article>` だけを投稿 1 件として扱い（`article:not(article *)`）、引用の中かどうかは
+    引用の枠と外側の `<article>` のどちらが近いかで見分ける。リンクカードは、別のタブで開く外部リンク（`a[target="_blank"]`）で見分ける。
+  - 画像の拡大表示は `div[role="dialog"][data-slot="xds-modal-surface"]` になり、メディアが 2 件以上ならカルーセル
+    （表示していない項目に `inert`）に投稿のメディアがすべて並ぶようになった。表示中の 1 件をメディアとし、総数は
+    通信から拾った件数とカルーセルの件数の大きいほうにする。通信を取り逃したときは、カルーセルから全件を並び順どおりに拾う。
+    メディアが 1 件のときは包む要素に目印が無いので、画像なら画像の親、動画なら再生欄を使う。拡大表示のメインボタンを白で描く
+    `content.css` のルールも、新しい拡大表示に当てはまるようにした。
+- 同じころから API の応答の形も変わり、メディアの一覧が投稿のすぐ下の `media_entities2` に移った
+  （`legacy.entities.media` は `expanded_url` だけの抜け殻になり、`legacy.extended_entities` は無くなった）。
+  `interceptor.js` は `media_entities2` を優先して読むようにした（中身の形は従来の `extended_entities.media` と同じ）。
+  これまでは通信から何も拾えず、動画の実体の URL が分からなくなっていた。
+
+**ニコニコ漫画**
+
+- ページの画像の URL が `deliver.cdn.nicomanga.jp/thumb/{署名付きの URL を符号化した文字列}.webp` から
+  `deliver.cdn.nicomanga.jp/thumb/{画像の番号}p?{数字}`（中身は JPEG。後ろの数字は署名ではなく、作品ごとに同じ値）に変わり、
+  ボタンが付かなくなっていた。新しい形も受け付け（古い形も残す）、拡張子は新しい形なら `jpg` にした。
+  バックグラウンドで保存を受け付ける URL（`MANGA_IMAGE_PATH`）にも `/thumb/{画像の番号}p` を加えた。
+  DRM 付きの配信（`drm.cdn.nicomanga.jp`）の作品には、これまでどおりボタンを付けない。
+
+### 変更
+
+- 2026-12-17 時点で、Bluesky（ログインした状態のタイムラインと投稿のページ、画像・動画、`app.bsky.feed.getPosts` の応答）、
+  ポイピク（こそフォロの一覧と投稿のページ、`/f/ShowIllustDetailF.jsp` の署名付き URL）、Privatter（`/i/`・`/p/`）、
+  Privatter+、Skeb の作品のページ、ニコニコ静画のイラストのページと「原寸大で見る」の転送先を実際のページで確かめ、
+  変更が要らないことを確認した。
+- README 英日に、X の新しい画面の作りと API の応答の形、いいねボタンの見分け方、ニコニコ漫画の画像の URL の形を書き足した。
+  PRIVACY.md 英日の、ニコニコ漫画の画像の URL を「署名付き」と書いていた箇所を直した。
+
 ## [1.7.0] - 2026-12-04
 
 ### 追加
@@ -943,7 +990,8 @@ Firefox では測っていない（動作は Firefox 136 でも確かめた）�
 
 </details>
 
-[未リリース]: https://github.com/Tail4126/SNSMediaDownloader/compare/v1.7.0...HEAD
+[未リリース]: https://github.com/Tail4126/SNSMediaDownloader/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/Tail4126/SNSMediaDownloader/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Tail4126/SNSMediaDownloader/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Tail4126/SNSMediaDownloader/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Tail4126/SNSMediaDownloader/compare/v1.4.1...v1.5.0

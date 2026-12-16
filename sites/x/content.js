@@ -16,33 +16,67 @@
 (() => {
     "use strict";
 
+    // ----------------------------------------------------------------
+    // 画面の作り
+    //
+    // 2026 年 12 月ごろから、X の画面は新しい作り（部品に data-slot="xds-…" が付くもの）に変わり、
+    // それまで目印にしていた data-testid がほとんど無くなりました。代わりに、操作バーのボタンや画像のリンクには
+    // data-engagement-action が、タイムラインの投稿の見出し・本文には "{id}-author" のような id が付いています。
+    // 新しい作りへの切り替えは段階的に行われることがあるので、古い作りの目印も残して、どちらでも動くようにしています。
+    // ----------------------------------------------------------------
+
+    /** 画像（新しい作り）。拡大表示を開くリンクで、href は "/ユーザー名/status/123/photo/1" です */
+    const PHOTO = 'a[data-engagement-action="media"]';
+
     /**
-     * メディアを包む要素。X は data-testid 属性で役割を示しています。
-     *
-     * 「div[…], div[…], div[…]」と 3 つ並べても同じ要素に当てはまりますが、:is() でまとめておくと、
-     * ブラウザは「div か」を 1 回確かめるだけで済みます。投稿の表示が変わるたびに使うセレクタなので、
-     * こうした小さな差が積み重なります。
+     * 動画の再生欄（新しい作り）。中の再生位置のバーも同じ形なので、入れ子の内側は mediaContainers で取り除きます。
+     * aria-label（「動画」）は表示言語で変わるので使いません。
      */
-    const MEDIA =
-        'div:is([data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="videoComponent"])';
+    const PLAYER = 'div[data-press-control][role="group"]';
 
-    /** 動画・GIF の再生欄（MEDIA のうち、静止画ではないもの） */
-    const VIDEO_BOX = 'div:is([data-testid="videoPlayer"], [data-testid="videoComponent"])';
+    /** 動画・GIF の再生欄（新旧）。MEDIA のうち、静止画ではないもの */
+    const VIDEO_BOX = `${PLAYER}, div:is([data-testid="videoPlayer"], [data-testid="videoComponent"])`;
 
-    /** 投稿者のプロフィールリンク（投稿へのリンクは除く） */
-    const PROFILE = 'div[data-testid="User-Name"] a:not([href*="/status/"])';
+    /** メディアを包む要素（新旧） */
+    const BOXES = `${PHOTO}, ${VIDEO_BOX}, div[data-testid="tweetPhoto"]`;
 
-    /** 操作バーの中にあるボタン（返信・いいね・いいね取り消し） */
-    const ACTIONS = '[data-testid="reply"], [data-testid="like"], [data-testid="unlike"]';
+    /**
+     * メディアの要素。新しい作りの GIF は、再生欄の印もリンクも無い <video> だけなので、<video> も探します
+     * （ほかの要素の中にある <video> は、その要素で数えるので飛ばします。mediaContainers 参照）。
+     */
+    const MEDIA = `${BOXES}, video`;
+
+    /** 操作バーの中にあるボタン（返信・いいね・いいね取り消し。新旧） */
+    const ACTIONS = '[data-engagement-action="reply"], [data-engagement-action="like"], '
+        + '[data-testid="reply"], [data-testid="like"], [data-testid="unlike"]';
+
+    /**
+     * まだ「いいね」していない、いいねボタン。
+     * 新しい作りは、いいね済みかどうかを aria-pressed で表します（済みなら "true"）。古い作りは testid が別です。
+     */
+    const LIKE = '[data-engagement-action="like"] button:not([aria-pressed="true"]), [data-testid="like"]';
+
+    /**
+     * 投稿のコンテナ（<article>）。新しい作りでは引用された投稿も <article> になり、引用の枠の中に入れ子で
+     * 置かれるので、入れ子の内側（引用）は投稿 1 件として数えません（その投稿のメディアは外側の投稿から除きます）。
+     */
+    const ARTICLE = "article:not(article *)";
+
+    /**
+     * 引用の枠。新旧どちらも div[role="link"] です（新しい作りでは data-slot="embedded-tweet-frame" も付きます）。
+     * 要素から親をたどって、投稿のコンテナより先にこれに当たれば、引用の中です。
+     */
+    const QUOTE = 'div[role="link"]';
 
     /**
      * メディアの持ち主を決める境目。メディア要素から親をたどって、最初に当たるものが
      *   - 投稿のコンテナ（article）なら、その投稿自身のメディア
-     *   - 引用の枠（div[role="link"]）なら、引用された投稿のメディア
-     *   - リンクカード（data-testid が "card." で始まる要素）なら、リンク先のプレビュー
+     *   - 引用の枠なら、引用された投稿のメディア
+     *   - リンクカード（新しい作りは別のタブで開く外部リンク、古い作りは data-testid が "card." で始まる要素）なら、
+     *     リンク先のプレビュー
      * です。
      */
-    const MEDIA_SCOPE = 'article, div[role="link"], [data-testid^="card."]';
+    const MEDIA_SCOPE = `${ARTICLE}, ${QUOTE}, a[target="_blank"], [data-testid^="card."]`;
 
     /**
      * 投稿へのリンクのパスを分解する。
@@ -50,20 +84,56 @@
      */
     const STATUS_PATH = /^\/([^/]+)\/(?:web\/)?status\/(\d+)/;
 
+    /** 投稿そのものへのリンクのパス（"/photo/1" や "/analytics" などが後ろに付かないもの） */
+    const PLAIN_STATUS = /^\/[^/]+\/(?:web\/)?status\/\d+\/?$/;
+
+    /** ユーザーのページへのリンクのパス（"/ユーザー名"） */
+    const PROFILE_PATH = /^\/\w{1,50}$/;
+
+    /**
+     * 投稿日時のリンク（新しい作りのタイムライン）。古い作りは、リンクの中の <time> で見分けます。
+     * 新しい作りには <time> が無いので、投稿日時は投稿 ID から求めます（timeOf 参照）。
+     */
+    const TIME_LINK = 'a[id$="-time"][href*="/status/"], a[href*="/status/"] time';
+
+    /** 投稿の見出し（表示名と "@ユーザー名" のリンクが入っている所。新旧） */
+    const AUTHOR = '[id$="-author"], div[data-testid="User-Name"]';
+
+    /** 本文。新しい作りのタイムラインは "{id}-text"、古い作りは testid です */
+    const TEXT = '[id$="-text"], div[data-testid="tweetText"]';
+
+    /**
+     * 新しい作りの投稿のページの本文（TEXT が無いとき）。dir="auto" の付いた <div> のうち、リンクの外にある最初のものです
+     * （表示名も同じ形ですが、ユーザーのページへのリンクの中にあります）。lang 属性は、言語が分からない本文には付きません。
+     */
+    const PLAIN_TEXT = 'div[dir="auto"]:not(a *)';
+
     /**
      * 画像の拡大表示（"/ユーザー名/status/123/photo/1" などで開く、黒い背景の画面）。
      * 拡大された画像と、その下の返信・いいねの並び（操作バー）は、投稿の <article> の外にあり、
      * この要素が両方を囲んでいます。そこで、この要素も投稿 1 件のコンテナとして扱います。
      * 右側の会話欄の <article> もこの中にありますが、そちらは今までどおりふつうの投稿として扱います
      * （postRoot に当てはまる要素のうち、いちばん近いものが持ち主になるため）。
+     * 新しい作りは data-slot="xds-modal-surface"、古い作りは aria-modal="true" の付いたダイアログです。
+     * 投稿の作成など、ほかのダイアログも同じ形ですが、URL が拡大表示の形でなければ対象外になります（viewerMatch 参照）。
      */
-    const VIEWER = 'div[role="dialog"][aria-modal="true"]';
+    const VIEWER = 'div[role="dialog"]:is([data-slot="xds-modal-surface"], [aria-modal="true"])';
 
-    /** 投稿 1 件のコンテナ。タイムラインの投稿（article）と、画像の拡大表示です */
-    const POST_ROOT = `article, ${VIEWER}`;
+    /** 投稿 1 件のコンテナ。タイムラインの投稿（入れ子でない article）と、画像の拡大表示です */
+    const POST_ROOT = `${ARTICLE}, ${VIEWER}`;
 
-    /** 拡大表示で、画像や動画を包む要素（スワイプで閉じられる範囲） */
-    const VIEWER_MEDIA = '[data-testid="swipe-to-dismiss"]';
+    /**
+     * 拡大表示で、メディアを 1 件ずつ包む要素。
+     *   新しい作り（2 件以上）… カルーセルの項目。投稿のメディアがすべて、投稿の中と同じ順に並びます
+     *     （表示していない項目には inert が付き、画像は近いものから読み込まれます）
+     *   古い作り … スワイプで閉じられる範囲
+     * 新しい作りでメディアが 1 件のときは、どちらも無いので、画像・動画そのものから探します（viewerContainers 参照）。
+     */
+    const VIEWER_ITEM = '[aria-roledescription][role="group"] [role="listitem"]';
+    const VIEWER_MEDIA = `${VIEWER_ITEM}, [data-testid="swipe-to-dismiss"]`;
+
+    /** 新しい作りの拡大表示で、メディアが 1 件のときに探すもの */
+    const VIEWER_SINGLE = `${PLAYER}, video, img[src^="https://pbs.twimg.com/media/"]`;
 
     /** 拡大表示の URL。[1] がユーザー名、[2] が投稿 ID、[3] が何件目か（1 始まり） */
     const VIEWER_PATH = /^\/([^/]+)\/status\/(\d+)\/(?:photo|video)\/(\d+)/;
@@ -148,13 +218,14 @@
 
     /**
      * 要素が引用ツイート（内側の投稿）に属しているか。X の引用は div[role="link"] で囲まれています。
-     * 投稿のコンテナ（article）と引用の枠のうち、近いほうを 1 回の closest で探し、
-     * 引用の枠のほうが近ければ引用の中です。
+     * 投稿のコンテナ（入れ子でない article）と引用の枠のうち、近いほうを 1 回の closest で探し、
+     * 引用の枠のほうが近ければ引用の中です。新しい作りでは引用の枠の中に <article> が入れ子になっていますが、
+     * それは ARTICLE に当てはまらないので、たどる途中で止まらずに引用の枠まで進みます。
      *
      * @param {Element} el
      * @returns {boolean}
      */
-    const isQuoted = (el) => el.closest('div[role="link"], article')?.tagName === "DIV";
+    const isQuoted = (el) => el.closest(`${QUOTE}, ${ARTICLE}`)?.tagName === "DIV";
 
     /**
      * 投稿内の要素を探し、引用部分のものを除いて返す。
@@ -188,19 +259,20 @@
     };
 
     /**
-     * 投稿自身へのリンクを探す。投稿日時（<time>）を含むリンクがそれです。
-     * 最初に見つかる <time> 入りのリンクは、ほぼ必ず投稿自身のものなので（引用は本文の後ろにあるため）、
+     * 投稿自身へのリンクを探す。投稿日時のリンク（新しい作りは "{id}-time"、古い作りは <time> を含むもの）がそれです。
+     * 最初に見つかるものは、ほぼ必ず投稿自身のものなので（引用は本文の後ろにあるため）、
      * まずそれを確かめ、違ったときだけ全部のリンクを調べます。
+     * 投稿のページの新しい作りには、どちらの目印も無いので、後ろに "/photo/1" などが付かないリンクを探します。
      *
      * @param {Element} root
      * @returns {HTMLAnchorElement|null}
      */
     const statusLink = (root) => {
-        const time = root.querySelector('a[href*="/status/"] time');
+        const time = root.querySelector(TIME_LINK);
         if (time && !isQuoted(time)) return time.closest("a");
 
         const links = own('a[href*="/status/"]', root);
-        return links.find((a) => a.querySelector("time")) ?? links[0] ?? null;
+        return links.find((a) => a.querySelector("time") || PLAIN_STATUS.test(a.pathname)) ?? links[0] ?? null;
     };
 
     /**
@@ -221,6 +293,14 @@
     const isViewer = (root) => root.tagName === "DIV";
 
     /**
+     * 要素が、拡大表示の右側の会話欄（<article> の中）ではないか。
+     *
+     * @param {Element} el
+     * @returns {boolean}
+     */
+    const outsideArticle = (el) => el.closest("article") === null;
+
+    /**
      * 拡大表示している投稿のパスを分解する。
      * ふだんは今開いている URL から読みます。URL が拡大表示の形でない（URL が変わる前に描かれたなど）ときは、
      * 操作バーの「表示数」のリンク（"/ユーザー名/status/123/analytics"）から読みます。
@@ -233,32 +313,52 @@
         if (here) return here;
 
         for (const a of root.querySelectorAll('a[href*="/status/"]')) {
-            if (a.closest("article") === null) return STATUS_PATH.exec(a.pathname);
+            if (outsideArticle(a)) return STATUS_PATH.exec(a.pathname);
         }
         return null;
     };
 
     /**
      * 拡大表示の中の、画像・動画を包む要素（右側の会話欄の中のものは除く）。
+     * 新しい作りでメディアが 1 件のときは、メディアを包む目印が無いので、画像なら画像の親、動画なら再生欄を返します。
      *
      * @param {Element} root - 拡大表示
      * @returns {Element[]}
      */
-    const viewerContainers = (root) => [...root.querySelectorAll(VIEWER_MEDIA)].filter((el) => el.closest("article") === null);
+    const viewerContainers = (root) => {
+        const items = [...root.querySelectorAll(VIEWER_MEDIA)].filter(outsideArticle);
+        if (items.length > 0) return items;
+
+        for (const el of root.querySelectorAll(VIEWER_SINGLE)) {
+            if (!outsideArticle(el)) continue;
+            const box = el.tagName === "IMG" ? el.parentElement : el.closest(PLAYER) ?? el.parentElement;
+            return box ? [box] : [];
+        }
+        return [];
+    };
+
+    /**
+     * 新しい作りの拡大表示で、カルーセルに並んでいるメディアの数（カルーセルが無ければ 0）。
+     *
+     * @param {Element} root - 拡大表示
+     * @returns {number}
+     */
+    const carouselCount = (root) => [...root.querySelectorAll(VIEWER_ITEM)].filter(outsideArticle).length;
 
     /**
      * 画面にある、指定した投稿の <article>（後ろのタイムラインや、拡大表示の右側の会話欄）。
-     * 投稿へのリンクで見分けます。保存するときなど、たまにしか呼ばれません。
+     * 投稿へのリンクで見分けます。引用として入れ子になっている <article> は対象にしません。
+     * 保存するときなど、たまにしか呼ばれません。
      *
      * @param {string} id - 投稿 ID
      * @returns {Element[]}
      */
     const articlesOf = (id) =>
-        [...document.querySelectorAll("article")].filter((a) => STATUS_PATH.exec(statusLink(a)?.pathname ?? "")?.[2] === id);
+        [...document.querySelectorAll(ARTICLE)].filter((a) => STATUS_PATH.exec(statusLink(a)?.pathname ?? "")?.[2] === id);
 
     /**
      * 投稿 ID から投稿日時を求める。X の投稿 ID は、上位のビットに投稿した時刻（ミリ秒）が入っています。
-     * 拡大表示しか無く、投稿日時の表示が見つからないときの代わりです。
+     * 新しい作りの画面には投稿日時の機械向けの表記（<time datetime>）が無いので、ふだんはこれを使います。
      *
      * @param {string} id
      * @returns {string|null} ISO 8601
@@ -275,7 +375,6 @@
      * この投稿のメディアコンテナ（アダプタの mediaContainers）。
      *
      * 拡大表示では、表示中の 1 件を包む要素だけを返します。拡大表示は 1 件ずつ切り替えて見せるので、
-     * 画面にある要素の並びが、投稿の中の番号と一致するとは限らないためです。
      * 個別ボタンは付けず、メインボタン（全件の保存）といいね連動保存だけを動かします。
      * 総数は mediaCount で別に伝えます。
      *
@@ -284,24 +383,75 @@
      */
     const mediaContainers = (root) => {
         if (isViewer(root)) {
-            // ほかのダイアログ（投稿の作成など）は、最初の querySelector で見送られます。
+            // ほかのダイアログ（投稿の作成など）は、メディアが無いか、URL が拡大表示の形でないので見送られます。
             // プロフィール画像の拡大表示（"/ユーザー名/photo"）は、投稿の URL ではないので対象外です。
-            const media = root.querySelector(VIEWER_MEDIA);
-            if (media === null || !viewerMatch(root)) return [];
-            return media.closest("article") === null ? [media] : viewerContainers(root).slice(0, 1);
+            const items = viewerContainers(root);
+            if (items.length === 0 || !viewerMatch(root)) return [];
+
+            // 新しい作りのカルーセルでは、表示していない項目に inert が付いています。
+            return [items.find((el) => !el.hasAttribute("inert")) ?? items[0]];
         }
+
         // この投稿自身のメディアだけを残します（引用とリンクカードの中のものは除く）。
         // 親をたどるのは 1 件につき 1 回だけです。最初に当たった境目がこの投稿のコンテナなら、
         // 途中に引用の枠もリンクカードも無かった、と分かります。
         const found = [];
         for (const el of root.querySelectorAll(MEDIA)) {
-            if (el.closest(MEDIA_SCOPE) === root) found.push(el);
+            let box = el;
+            if (el.tagName === "VIDEO") {
+                // 再生欄や画像のリンクの中の <video> は、その要素で数えます。
+                // どれにも入っていない <video>（新しい作りの GIF）は、親の要素をメディア 1 件とします。
+                if (el.parentElement?.closest(BOXES)) continue;
+                box = el.parentElement;
+                if (!box) continue;
+            }
+            if (box.closest(MEDIA_SCOPE) === root) found.push(box);
         }
 
-        // 入れ子（動画プレイヤーの中のサムネイル等）は外側だけを残します。
+        // 入れ子（動画プレイヤーの中のサムネイルや再生位置のバー等）は外側だけを残します。
         // ほとんどの投稿は 1 件なので、そのときは比べる必要がありません。
         if (found.length < 2) return found;
         return found.filter((el) => !found.some((other) => other !== el && other.contains(el)));
+    };
+
+    /**
+     * 投稿者の表示名のリンクを探す（引用部分のものは除く）。
+     * 見出し（AUTHOR）があればその中から、無ければ投稿全体から探します（新しい作りの投稿のページには見出しの目印がありません）。
+     * アイコンのリンク（プロフィール画像を含む）と、"@ユーザー名" のリンクは除きます。
+     * ユーザー名が分かっているときは、そのユーザーのページへのリンクに限ります
+     * （「○○さんがリポストしました」のリンクを拾わないように）。
+     *
+     * @param {Element} root
+     * @param {string|null} screenName - 分からなければ null
+     * @returns {HTMLAnchorElement|null}
+     */
+    const nameLink = (root, screenName) => {
+        const want = screenName === null ? null : `/${screenName}`.toLowerCase();
+        const header = firstOwn(AUTHOR, root);
+
+        for (const scope of header ? [header, root] : [root]) {
+            for (const a of own('a[href^="/"]', scope)) {
+                const href = a.getAttribute("href") ?? "";
+                if (!PROFILE_PATH.test(href) || (want !== null && href.toLowerCase() !== want)) continue;
+                if (a.querySelector('img[src*="/profile_images/"]')) continue;
+
+                const text = a.textContent.trim();
+                if (text && !text.startsWith("@")) return a;
+            }
+        }
+        return null;
+    };
+
+    /**
+     * 本文を読む。本文の目印（TEXT）が無ければ、見出しの目印（AUTHOR）も無い投稿（新しい作りの投稿のページ）に限って、
+     * PLAIN_TEXT で探します。見出しの目印がある投稿で本文の目印が無ければ、本文の無い投稿です。
+     *
+     * @param {Element} root
+     * @returns {string}
+     */
+    const textOf = (root) => {
+        const el = firstOwn(TEXT, root) ?? (firstOwn(AUTHOR, root) === null ? firstOwn(PLAIN_TEXT, root) : null);
+        return el?.textContent ?? "";
     };
 
     /**
@@ -344,17 +494,19 @@
         if (!match) return null;
 
         // "/i/status/123" や "/i/web/status/123" ではユーザー名の代わりに "i" が入るので、
-        // プロフィールリンクから拾い直します。引用部分のプロフィールを拾わないよう firstOwn() で探します。
-        const profile = firstOwn(PROFILE, root);
-        const screenName = match[1] === "i" && profile ? profile.pathname.slice(1) : match[1];
+        // 表示名のリンクから拾い直します。
+        const byName = match[1] === "i";
+        const link = nameLink(root, byName ? null : match[1]);
+        const screenName = byName && link ? link.getAttribute("href").slice(1) : match[1];
 
         return {
             site: "x",
             screenName,
             postId: match[2],
-            name: profile?.querySelector("span")?.textContent.trim() ?? "",
-            text: firstOwn('div[data-testid="tweetText"]', root)?.textContent ?? "",
-            time: firstOwn("time", root)?.getAttribute("datetime") ?? null,
+            name: link?.textContent.trim() ?? "",
+            text: textOf(root),
+            // 新しい作りには <time> が無いので、投稿 ID から求めます（同じ時刻をミリ秒まで表しています）。
+            time: firstOwn("time", root)?.getAttribute("datetime") ?? timeOf(match[2]),
         };
     };
 
@@ -371,7 +523,9 @@
      * 拡大表示している投稿のメディア URL を、DOM から拾う（interceptor.js が通信を取り逃した場合の代わり）。
      *
      * 同じ投稿が後ろのタイムラインにも出ていれば、そちらには全件が正しい並びで揃っているので、そちらを使います。
-     * 無ければ拡大表示の中から拾います。1 件しか出ていなければ、URL の番号（"/photo/2" の 2）の位置に置きます
+     * 無ければ拡大表示の中から拾います。新しい作りのカルーセルには全件が並び順どおりにあるので、そのまま使います
+     * （まだ読み込まれていない画像は null になり、その分は通信から拾った情報で補います）。
+     * 古い作りで 1 件しか出ていなければ、URL の番号（"/photo/2" の 2）の位置に置きます
      * （手前の番号は分からないので null。保存されるのは分かった分だけです）。
      *
      * @param {Element} root - 拡大表示
@@ -383,6 +537,9 @@
             const list = scrapeDom(article);
             if (list.some(Boolean)) return list;
         }
+
+        const items = [...root.querySelectorAll(VIEWER_ITEM)].filter(outsideArticle);
+        if (items.length > 0) return items.map(scrapeOne);
 
         const list = viewerContainers(root).map(scrapeOne);
         const n = Number(VIEWER_PATH.exec(location.pathname)?.[3] ?? 1);
@@ -423,6 +580,9 @@
         // 再生欄がまだ <video> を作っていない（サムネイルの <img> だけの）ときも、再生欄の印で動画と見分けます。
         if (video || container.matches(VIDEO_BOX) || container.querySelector(VIDEO_BOX)) return null;
 
+        // 新しい作りで、動画が画像のリンク（"/video/1" を開くもの）として並んでいる場合も、同じ理由で諦めます。
+        if (/\/video\/\d/.test(container.getAttribute("href") ?? "")) return null;
+
         // 静止画は表示用に縮小された URL なので、name=orig で原寸に戻します。
         const src = container.querySelector('img[src*="/media/"]')?.src ?? "";
         const m = /^(https:\/\/pbs\.twimg\.com\/media\/[^./?]+)(?:\.(\w+))?/.exec(src);
@@ -443,7 +603,7 @@
 
     SMDCore.start({
         site: "x",
-        postRoot: POST_ROOT, // タイムラインの投稿 1 件が <article> です。画像の拡大表示も 1 件として扱います
+        postRoot: POST_ROOT, // タイムラインの投稿 1 件が <article> です（引用の入れ子は除く）。画像の拡大表示も 1 件として扱います
         mediaContainers,
         readPost,
 
@@ -451,13 +611,13 @@
         postId,
 
         /**
-         * 拡大表示では表示中の 1 件しか数えられないので、通信から拾った件数を総数として伝えます。
-         * これで、枚数バッジと「全件保存済みか」の判断が、タイムラインと同じになります。
+         * 拡大表示では表示中の 1 件しか数えないので、通信から拾った件数か、新しい作りのカルーセルに並んでいる件数の
+         * 大きいほうを総数として伝えます。これで、枚数バッジと「全件保存済みか」の判断が、タイムラインと同じになります。
          *
          * @param {Element} root
          * @returns {number}
          */
-        mediaCount: (root) => (isViewer(root) ? cache.get(postId(root))?.length ?? 0 : 0),
+        mediaCount: (root) => (isViewer(root) ? Math.max(cache.get(postId(root))?.length ?? 0, carouselCount(root)) : 0),
 
         /**
          * 押された「いいね」が、どの投稿のものか。
@@ -501,20 +661,21 @@
 
             // 拡大表示の操作バーは、画像の下にあります（右側の会話欄の投稿のものは除く）。
             for (const el of root.querySelectorAll(ACTIONS)) {
-                if (el.closest("article") === null) return el.closest('div[role="group"]');
+                if (outsideArticle(el)) return el.closest('div[role="group"]');
             }
             return null;
         },
 
-        /** "like" は未いいね、"unlike" はいいね済みのボタン。前者だけを見るので、付けたときだけ保存します */
-        likeButton: '[data-testid="like"]',
+        /** まだいいねしていないボタンだけに当てはまるので、いいねを付けたときだけ保存します（LIKE 参照） */
+        likeButton: LIKE,
 
         /**
          * ボタンに関係する要素（メディア・投稿へのリンク・操作バーのボタン）。
          * 投稿の中でこれらが増減したときだけ、ボタンを見直します。
          * 動画の再生時間の表示のような変化では見直さないので、再生中も軽く済みます。
          * 拡大表示の画像を包む要素は、拡大表示が開いた後から入ってくることがあるので、これも見ます。
+         * 新しい作りの拡大表示でメディアが 1 件のときは、包む要素に目印が無いので、画像そのもの（img）で気づきます。
          */
-        watch: `${MEDIA}, ${VIEWER_MEDIA}, a[href*="/status/"], ${ACTIONS}`,
+        watch: `${MEDIA}, ${VIEWER_MEDIA}, img[src^="https://pbs.twimg.com/media/"], a[href*="/status/"], ${ACTIONS}`,
     });
 })();
