@@ -193,6 +193,20 @@ const WATCH_ALARM = "smd-watch";
 /** ボタン 1 回分の保存（バッチ）の ID として受け付ける形。content script が crypto.randomUUID() で作ります */
 const BATCH_ID = /^[\w-]{1,64}$/;
 
+/**
+ * ファイル名に使ってよい拡張子（画像・動画・音声だけ）。
+ * 拡張子は content script がページやファイル名から読んだ値なので、実行ファイルなど（exe・hta・svg など）の
+ * 拡張子が紛れ込んでも、そのまま保存されないようにします。
+ */
+const MEDIA_EXTS = new Set([
+    "jpg", "jpeg", "jfif", "png", "gif", "webp", "avif", "bmp", "tif", "tiff", "heic", "heif", "jxl",
+    "mp4", "webm", "mov", "m4v",
+    "mp3", "wav", "ogg", "aac", "m4a", "flac",
+]);
+
+/** 上の一覧に無い拡張子だったときに、メディアの種類ごとに代わりに使う拡張子。ここに無い種類（写真など）は jpg です */
+const FALLBACK_EXT = { video: "mp4", animated_gif: "mp4", audio: "mp3" };
+
 /** Bluesky のメディアの MIME タイプから拡張子へ。ここに無いものは jpg（画像）/ mp4（動画）とします */
 const BSKY_EXT = {
     "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif",
@@ -268,6 +282,35 @@ const RKEY = /^[a-zA-Z0-9._:~-]{1,512}$/;
 const isDid = (did) => typeof did === "string" && (PLC_DID.test(did) || WEB_DID.test(did));
 
 /**
+ * インターネット上のホスト名の形（ドットで区切られ、最後の区切りが英字で始まる）。
+ * IP アドレス（"192.168.0.1" や "[::1]"）と、"localhost" や "router" のようなドットの無い名前は当てはまりません。
+ */
+const DOMAIN_NAME = /^(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$/;
+
+/** 家庭内や社内のネットワーク、自分の端末を指すために使われる名前の末尾（インターネット上のサーバーには使われません） */
+const LOCAL_NAME = /(?:^|\.)(?:localhost|localdomain|local|internal|intranet|private|corp|home|lan|home\.arpa)$/;
+
+/**
+ * インターネット上のサーバーを指すホスト名か。
+ *
+ * PDS の URL は、投稿者が自由に書ける DID ドキュメントから取ります。そこに "https://192.168.0.1" のような
+ * アドレスを書かれると、保存ボタンを押した人の家庭内・社内の機器へリクエストを送ってしまうので、ここで弾きます。
+ * PDS はドメイン名で公開するものなので、IP アドレスは、プライベートなものかどうかを問わずすべて弾きます。
+ *
+ * 必ず URL.parse を通した後のホスト名を渡します。"https://2130706433/" や "https://0x7f.1/" のような別の書き方も、
+ * そこで "127.0.0.1" の形にそろうためです（文字列のまま調べると見逃します）。
+ * なお、普通のドメイン名が家庭内のアドレスを指すように設定されている場合までは、ここでは分かりません
+ * （拡張機能には、名前からアドレスを調べる手段が無いためです）。
+ *
+ * @param {string} hostname - 解析済みの URL の hostname
+ * @returns {boolean}
+ */
+const isPublicHost = (hostname) => {
+    const name = hostname.toLowerCase().replace(/\.$/, ""); // 末尾のドット（"example.com."）は、あっても同じ意味です
+    return DOMAIN_NAME.test(name) && !LOCAL_NAME.test(name);
+};
+
+/**
  * DID から、その人の PDS の URL を調べる。
  *   did:plc:…           → https://plc.directory/{DID}
  *   did:web:example.com → https://example.com/.well-known/did.json
@@ -282,6 +325,7 @@ const isDid = (did) => typeof did === "string" && (PLC_DID.test(did) || WEB_DID.
  */
 const pdsOf = (did) => once(`pds:${did}`, async () => {
     const web = WEB_DID.exec(did);
+    if (web && !isPublicHost(web[1])) return null;
     if (web && !(await chrome.permissions.contains({ origins: [`https://${web[1]}/*`] }).catch(() => false))) return null;
 
     const doc = await json(web
@@ -293,11 +337,12 @@ const pdsOf = (did) => once(`pds:${did}`, async () => {
     const service = services.find(
         (s) => s?.type === "AtprotoPersonalDataServer" || String(s?.id ?? "").endsWith("#atproto_pds"));
 
-    // https の URL で、ユーザー名・クエリ・フラグメントを含まないものだけを使います
+    // https の URL で、インターネット上のサーバーを指し（isPublicHost 参照）、
+    // ユーザー名・クエリ・フラグメントを含まないものだけを使います
     // （content script はこの後ろに /xrpc/… を足して、ダウンロード元の URL を作るため）。
     const endpoint = URL.parse(String(service?.serviceEndpoint ?? ""));
     if (!endpoint || endpoint.protocol !== "https:" || endpoint.username || endpoint.password
-        || endpoint.search || endpoint.hash) return null;
+        || endpoint.search || endpoint.hash || !isPublicHost(endpoint.hostname)) return null;
     return `${endpoint.origin}${endpoint.pathname.replace(/\/+$/, "")}`;
 });
 
@@ -340,12 +385,14 @@ const summarize = (post) => {
     //   app.bsky.embed.images  … images[]（1 投稿 4 枚まで。各項目の image がファイル）
     //   app.bsky.embed.gallery … items[]（2026 年に加わった形。1 投稿 10 枚まで、5 枚以上はカルーセル表示。
     //                            各項目の image がファイル。動画の項目が加わったときに備えて video も見ます）
-    //   app.bsky.embed.video   … video（1 件）
+    //   app.bsky.embed.video   … video（1 件）。presentation が "gif" なら、GIF として投稿されたもの（中身は動画）
     const embed = record.embed?.media ?? record.embed ?? {};
     const list = Array.isArray(embed.images) ? embed.images : Array.isArray(embed.items) ? embed.items : null;
     const blobs = list
-        ? list.map((b) => (b?.image || !b?.video ? b : { image: b.video, aspectRatio: b.aspectRatio, video: true }))
-        : embed.video ? [{ image: embed.video, aspectRatio: embed.aspectRatio, video: true }] : [];
+        ? list.map((b) => (b?.image || !b?.video ? b : { image: b.video, aspectRatio: b.aspectRatio, video: true, gif: b.presentation === "gif" }))
+        : embed.video ? [{
+            image: embed.video, aspectRatio: embed.aspectRatio, video: true, gif: embed.presentation === "gif",
+        }] : [];
 
     return {
         did: String(post.author?.did ?? ""),
@@ -358,7 +405,7 @@ const summarize = (post) => {
         time: typeof post.indexedAt === "string" ? post.indexedAt : null,
 
         media: (Array.isArray(blobs) ? blobs : []).filter((b) => cidOf(b?.image)).map((b) => ({
-            kind: b.video ? "video" : "photo",
+            kind: b.gif ? "animated_gif" : b.video ? "video" : "photo",
             cid: cidOf(b.image),
             ext: Object.hasOwn(BSKY_EXT, b.image.mimeType) ? BSKY_EXT[b.image.mimeType] : b.video ? "mp4" : "jpg",
             res: b.aspectRatio?.width ? `${b.aspectRatio.width}x${b.aspectRatio.height}` : "",
@@ -389,7 +436,7 @@ const postOf = (did, rkey) => once(`post:${did}/${rkey}`, async () => {
  *
  * X の URL は、ページ内のスクリプトが偽のメッセージで差し込める経路があるため、
  * X のメディア配信ホストだけに絞ります。Bluesky は投稿者の PDS（任意の https ホスト）から
- * 取得するので、ホストではなく getBlob のパスで判断します。ポイピクは画像の配信ホストだけに絞ります。
+ * 取得するので、getBlob のパスと、インターネット上のサーバーであること（isPublicHost）で判断します。ポイピクは画像の配信ホストだけに絞ります。
  * Privatter と Privatter+ は、配信ホストに原寸画像以外のファイル（アイコンなど）もあるので、原寸画像のパスでも絞ります。
  * Skeb・ニコニコ静画・ニコニコ漫画も同じく、作品の画像のパスで絞ります。
  * URL.parse は、解析できなければ例外ではなく null を返すので、1 回の解析で済みます。
@@ -400,7 +447,7 @@ const postOf = (did, rkey) => once(`post:${did}/${rkey}`, async () => {
 const isMediaUrl = (url) => {
     const parsed = typeof url === "string" ? URL.parse(url) : null;
     return parsed !== null && parsed.protocol === "https:"
-        && (X_MEDIA_HOSTS.has(parsed.hostname) || parsed.pathname === BSKY_BLOB_PATH
+        && (X_MEDIA_HOSTS.has(parsed.hostname) || (parsed.pathname === BSKY_BLOB_PATH && isPublicHost(parsed.hostname))
             || parsed.hostname === POIPIKU_MEDIA_HOST
             || (parsed.hostname === PRIVATTER_MEDIA_HOST && parsed.pathname.startsWith(PRIVATTER_MEDIA_PATH))
             || (parsed.hostname === PRIVATTER_PLUS_MEDIA_HOST && PRIVATTER_PLUS_MEDIA_PATH.test(parsed.pathname))
@@ -419,6 +466,19 @@ const isMediaUrl = (url) => {
  * @returns {string|undefined}
  */
 const stringOf = (value) => (typeof value === "string" ? value.slice(0, MAX_TEXT_LENGTH) : undefined);
+
+/**
+ * content script から届いた拡張子を、保存してよいものにする（MEDIA_EXTS 参照）。
+ *
+ * @param {unknown} ext
+ * @param {unknown} kind - メディアの種類（"photo" / "video" / "animated_gif" / "audio"）
+ * @returns {string}
+ */
+const extOf = (ext, kind) => {
+    const lower = typeof ext === "string" ? ext.toLowerCase() : "";
+    if (MEDIA_EXTS.has(lower)) return lower;
+    return typeof kind === "string" && Object.hasOwn(FALLBACK_EXT, kind) ? FALLBACK_EXT[kind] : "jpg";
+};
 
 /**
  * content script から届いた投稿情報（core.js の PostInfo）を、使う項目だけの新しいオブジェクトにする。
@@ -457,6 +517,8 @@ const postInfo = (post) => ({
  * @property {number|null} [downloadId] - 保存中の仕事だけが持つダウンロード ID
  * @property {number} [received] - 最後に確認した受信バイト数
  * @property {number} [since] - 受信バイト数が最後に増えた時刻（ミリ秒）
+ * @property {boolean} [forgotten] - シークレットウィンドウがすべて閉じられた後も保存が続いている仕事か。
+ *   true なら、終わっても記録・カウンターに何も残さず、やり直しもしません
  */
 
 /**
@@ -712,7 +774,7 @@ const report = (state, job, outcome) => {
 /**
  * 同時に保存する件数の上限。
  * 列の先頭から、空いている枠の数だけ同時に保存を始めます。1 件終わるたびに、次の 1 件を始めます。
- * 保存ダイアログを出すとき（saveAs）は、ダイアログが重ならないよう、1 件ずつにします（canStart 参照）。
+ * 保存ダイアログを出すかもしれないとき（mayAsk）は、ダイアログが重ならないよう、1 件ずつにします（canStart 参照）。
  */
 const MAX_ACTIVE = 3;
 
@@ -729,17 +791,28 @@ const starting = new WeakSet();
 let pumpTimer = 0;
 
 /**
+ * 保存先を尋ねるダイアログを出すかもしれない仕事か。設定で次のどちらかを選んでいるときです。
+ *   - 「常に保存ダイアログを表示する」がオン（saveAs）
+ *   - 「同名時」が「毎回確認する」（conflictAction が "prompt"。同じ名前のファイルがあるときだけ出ます。
+ *     あるかどうかは始めるまで分からないので、いつも出るものとして扱います）
+ *
+ * @param {Job} job
+ * @returns {boolean}
+ */
+const mayAsk = (job) => job.saveAs || job.conflictAction === "prompt";
+
+/**
  * 次の仕事を、今始めてよいか。
- * 保存ダイアログを出す仕事は、ほかに保存中のものが無いときだけ始めます。また、保存ダイアログを出している
- * 仕事があれば、ほかの仕事は始めません。ダイアログが 3 つ並んで開いたり、選んでいる最中に別の保存が
- * 始まったりしないようにするためです（設定で「常に保存先を確認」をオンにしたときは、1 件ずつになります）。
+ * 保存ダイアログを出すかもしれない仕事は、ほかに保存中のものが無いときだけ始めます。また、そういう仕事が
+ * 保存中なら、ほかの仕事は始めません。ダイアログが 3 つ並んで開いたり、選んでいる最中に別の保存が
+ * 始まったりしないようにするためです（mayAsk に当てはまる設定のときは、1 件ずつになります）。
  *
  * @param {Job[]} active - 保存中の仕事
  * @param {Job} next - 次に始めようとしている仕事
  * @returns {boolean}
  */
 const canStart = (active, next) =>
-    active.length < MAX_ACTIVE && !active.some((job) => job.saveAs) && (!next.saveAs || active.length === 0);
+    active.length < MAX_ACTIVE && !active.some(mayAsk) && (!mayAsk(next) || active.length === 0);
 
 /**
  * 空いている枠があれば、列の先頭から保存し始める。
@@ -848,6 +921,14 @@ const finish = async (job, error) => {
         await chrome.downloads.erase({ id: job.downloadId }).catch(() => {});
     }
 
+    // シークレットウィンドウがすべて閉じられた後に終わったものは、何も残さずに片付けます。
+    // ここで記録に書くと、消したはずのシークレットの記録が戻ってしまうためです（windows.onRemoved 参照）。
+    if (job.forgotten) {
+        persist();
+        pump();
+        return;
+    }
+
     const retry = error && error !== "TIMEOUT" && !FATAL.has(error) && job.attempt < RETRY_WAIT.length;
 
     if (retry) {
@@ -933,7 +1014,7 @@ const check = async (job) => {
         const found = await adopt(job, state.active);
         if (!state.active.includes(job) || job.downloadId !== null) return; // 探している間に、ほかの処理で片付いた
         if (found === null) {
-            if (Date.now() - job.since > (job.saveAs ? SAVE_AS_GRACE : START_GRACE)) await finish(job, "LOST");
+            if (Date.now() - job.since > (mayAsk(job) ? SAVE_AS_GRACE : START_GRACE)) await finish(job, "LOST");
             return;
         }
         job.downloadId = found;
@@ -1004,8 +1085,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 /**
  * シークレットウィンドウがすべて閉じられたら、シークレット側の記録・保存待ち・カウンターを消す。
  * storage.session はブラウザ全体を閉じるまで残るため、ここで明示的に消します。
- * 保存中の 1 件がシークレットのものなら、ブラウザがそのダウンロードを中断するので、
- * その知らせ（downloads.onChanged）で片付きます。
+ * 保存中のものは、ウィンドウを閉じてもそのまま続くことがあります（Chrome の拡張機能が始めたダウンロードは、
+ * シークレットウィンドウのものではないため）。ダウンロードは止めませんが、終わったときに記録やカウンターへ
+ * 書き戻さないよう、印（forgotten）を付けておきます。
  */
 chrome.windows.onRemoved.addListener(async () => {
     const windows = await chrome.windows.getAll().catch(() => null);
@@ -1019,6 +1101,7 @@ chrome.windows.onRemoved.addListener(async () => {
     const used = Object.keys(history.i).length > 0
         || Object.keys(failures.i).length > 0
         || state.jobs.some((job) => job.ctx === "i")
+        || state.active.some((job) => job.ctx === "i" && !job.forgotten)
         || Object.values(state.batches).some((batch) => batch.ctx === "i")
         || counts.pending + counts.done + counts.failed + counts.hideAt > 0;
     if (!used) return;
@@ -1026,6 +1109,9 @@ chrome.windows.onRemoved.addListener(async () => {
     history.i = {};
     failures.i = {};
     state.jobs = state.jobs.filter((job) => job.ctx !== "i");
+    for (const job of state.active) {
+        if (job.ctx === "i") job.forgotten = true;
+    }
     for (const [id, batch] of Object.entries(state.batches)) {
         if (batch.ctx === "i") delete state.batches[id];
     }
@@ -1101,7 +1187,7 @@ const HANDLERS = {
             const media = {
                 url: item.url,
                 kind: stringOf(item.kind),
-                ext: stringOf(item.ext),
+                ext: extOf(item.ext, item.kind),
                 id: stringOf(item.id),
                 res: stringOf(item.res),
                 index: item.index + 1,

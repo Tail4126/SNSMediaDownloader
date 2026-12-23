@@ -49,7 +49,7 @@ Saving one image from a post is a right-click away. Everything past that gets te
 * 🏷️ **Filename templates** — 24 placeholders, subfolders, conditional blocks, per-variable length
   limits, and a live preview of nine sample posts while you type.
 * ⚡ **Three downloads at once** — files are saved three at a time, so a ten-image post or several
-  posts in a row finish sooner (one at a time when the save dialog is set to always show).
+  posts in a row finish sooner (one at a time when a setting may ask you where to save).
 * 🔁 **Failed transfers are retried** — up to three times, with a growing pause between attempts.
   Anything that still won't come down is reported as an error and cleared away, rather than left in
   your download folder as a broken file.
@@ -187,7 +187,9 @@ It is **off by default**, and deliberately so: a download you didn't ask for is 
 than one you have to click for. A few details worth knowing:
 
 * **Only liking triggers it.** Removing a like does nothing — the two states are different buttons
-  underneath, and only the "not yet liked" one is watched. On Poipiku, every emoji reaction you
+  underneath, and only the "not yet liked" one is watched. On X, saving starts once the like has actually
+  registered, so nothing is saved when you're logged out, or when a post with a community note only
+  opened its menu. On Poipiku, every emoji reaction you
   send counts as a like. On Privatter, picking any reaction icon (heart, paw, face…) from the panel
   that ♡いいね opens counts as a like; opening the panel itself doesn't, and neither does ★お気に入り.
   On Privatter+, picking any icon in the reaction picker counts as a like. Clicking a reaction that's
@@ -292,7 +294,7 @@ Privatter and Privatter+ show the time in Japan time, and it is read as such
 | `{nn}` | Same, zero-padded — `01`, `02` … |
 | `{n?}` | Same as `{n}`, but empty when the post has only one item |
 | `{total}` | How many items the post has |
-| `{kind}` | `img` / `vid` / `gif` |
+| `{kind}` | `img` / `vid` / `gif` / `aud` (`gif` covers GIFs on X, and videos posted as GIFs on Bluesky) |
 | `{ext}` | `jpg`, `png`, `mp4`, `webm` … |
 | `{media_id}` | The original file's ID — the CID on Bluesky, the media hash on X, the file name on Poipiku, Privatter and Privatter+, the file's ID (a UUID) on Skeb, the illustration number on Niconico Seiga, the page image's number on Niconico Manga |
 | `{res}` | `1280x720` for X video, the aspect ratio for Bluesky, `orig` for X images, the loaded size for Skeb images and Niconico Manga pages (empty on Niconico Seiga illustrations, Poipiku, Privatter and Privatter+) |
@@ -420,6 +422,11 @@ retweet wraps the original post in a second `<article>`, and a quoted post is al
 nested inside the quote frame (`div[role="link"]`); only the outermost `<article>` counts as a post.
 The new layout has no `<time datetime>`, so the post date comes from the post ID, which encodes the
 time to the millisecond.
+
+Photos look different again when you're logged out of the new layout: the image link carries no
+`data-engagement-action`, and instead of wrapping the image it is a separate link to `/photo/1` laid
+over the image's frame (`div[inert]`). There the adapter treats the element holding both as one
+media item, and the per-item button is raised above that link so it stays clickable.
 
 ### Bluesky — the URL already contains everything
 
@@ -596,6 +603,11 @@ also catch the keyboard shortcut, but both timelines recycle elements as you scr
 recycled node changing state looks identical to a real like. Downloads that start on their own are
 worse than downloads that occasionally don't, so only a real click counts.
 
+On X, though, clicking the like button doesn't always like the post: logged out, you get a sign-in
+prompt, and on some posts a menu opens first. So on X only, and **only after such a click**, the
+extension watches that one action bar for up to 30 seconds and saves when it turns into the liked state
+(the adapter's `likedButton`). If the element has been recycled for another post by then, it does nothing.
+
 ### Saving, and what happens when it fails
 
 Browsers stop an idle background script. Chrome stops it after 30 seconds with nothing happening,
@@ -620,10 +632,12 @@ left off whenever it's woken**:
 
 Up to **three saves run at the same time**, even across posts; each time one finishes, the next file
 from the head of the queue starts. It stops at three because more parallel transfers fail more often.
-With *Always show the save dialog* on, saves go one at a time instead, so a stack of dialogs never
-opens at once. A file waiting out a retry delay doesn't hold up the files queued behind it. The background script also
+With *Always show the save dialog* on, or *If a file exists* set to *Ask every time*, saves go one at a
+time instead, so a stack of dialogs never opens at once. A file waiting out a retry delay doesn't hold up the files queued behind it. The background script also
 checks every URL and file name itself: nothing but X's media hosts, Bluesky's `getBlob` and
 Poipiku's `cdn.poipiku.com` and Privatter's `img_original` path on its CloudFront host and Privatter+'s `/img/{user number}/original/` path on `media.privatter.me` and Skeb's `/uploads/origins/` on `si.imgix.net` and `/uploads/outputs/` on `fcdn.skeb.jp` and Niconico's `/priv/` on `lohas.nicoseiga.jp` and `/thumb/{image number}p` (or the older `/thumb/{…}.webp`) on `deliver.cdn.nicomanga.jp` are downloaded, and nothing is written outside the downloads folder. Anything rejected counts as failed.
+`getBlob` requests never go to an IP address or a local-network name.
+Only image, video and audio file extensions are accepted; anything else becomes `jpg`, `mp4` or `mp3` depending on the kind.
 
 Failures are retried — three times, waiting 0.3 s, then 0.8 s, then 1.5 s. Interruption reasons that
 can't change on a second attempt (a 404, a 403, no disk space, and so on) skip the retries and fail
@@ -697,6 +711,10 @@ domain, which isn't in `host_permissions`, so the PDS can't be resolved and the 
 back to `bsky.social` — where the blob isn't. Adding `"https://*/*"` to `host_permissions` in
 `manifest.json` fixes it, at the cost of granting read access to every site. The default is
 deliberately narrow.
+
+Accounts whose PDS address is an IP address or a local-network name (`localhost`, `.local`, `.internal`
+and so on) can't be saved from either. Authors write that address themselves, so this keeps a post from
+sending requests to devices on the network of whoever presses the save button.
 
 **"Failed to download N file(s)."**
 The transfer was attempted four times — once, then three retries — and never completed. On Bluesky
@@ -844,6 +862,7 @@ icons/
 | `getMedia(root, post)` | `[{ kind, url, ext, id, res }]`, in the same order as `mediaContainers`, with `null` for any item whose URL is unknown (never drop it — item buttons are matched by position). May also fill in fields on `post` |
 | `actionBar(root)` | The element the main button is appended to |
 | `likeButton` | *Optional.* Selector for the like button, used by save-on-like. Must **not** match the un-like button. Omit it and only that feature switches off |
+| `likedButton`, `likeBar` | *Optional, used together.* Selectors for the already-liked button and the action bar around it. With them, a save starts only once the bar shows the liked state after a click; without them, it starts on the click |
 | `isLocked(root)` | *Optional.* `true` for a post whose media exists but isn't shown yet (password, warning…). Such a post gets a main button even with no media, and pressing it asks the user to unlock the post first. Omit it and posts without media get no buttons |
 | `watch` | *Optional.* Selector for the elements the buttons depend on (media, links to the post, action-bar buttons). Only additions or removals of these inside a post cause its buttons to be looked at again. Omit it and any change inside a post does (it works, just more slowly) |
 

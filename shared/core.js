@@ -78,6 +78,10 @@ globalThis.SMDCore = (() => {
      *   省略すると、投稿の中のどんな変化でも見直します
      * @property {string} [likeButton] - 「いいね」ボタンのセレクタ（「いいねを取り消す」には一致しないこと）。
      *   省略すると、いいね連動保存だけが無効になる
+     * @property {string} [likedButton] - 「いいね済み」のボタンのセレクタ。書くと、いいねのボタンが押された後、
+     *   同じ操作バー（likeBar）の中にこれが現れるのを待ってから保存します（押しただけでは、いいねが付かないことが
+     *   あるサイト向け）。省略すると、押された時点で保存します
+     * @property {string} [likeBar] - いいねのボタンを囲む操作バーのセレクタ。likedButton を書くときは必須
      * @property {(root: Element) => boolean} [isLocked] - メディアはあるが、まだ表示されていない（パスワードや
      *   注意書きで隠れている）投稿か。true の投稿には、メディアが 0 件でもメインボタンを出し、押されたら
      *   先に解除するよう知らせます。省略すると、メディアが 0 件の投稿にはボタンを出しません
@@ -307,7 +311,10 @@ globalThis.SMDCore = (() => {
      * @returns {void}
      */
     const toast = (message) => {
-        toastEl ??= make("div", "smd-toast");
+        if (!toastEl) {
+            toastEl = make("div", "smd-toast");
+            toastEl.setAttribute("role", "alert"); // 画面読み上げソフトが、出たときにすぐ読み上げます
+        }
 
         // ページ側が <body> の中身を作り直すなどして外されていたら、付け直します。
         if (!toastEl.isConnected) mount(toastEl);
@@ -745,6 +752,8 @@ globalThis.SMDCore = (() => {
      * @returns {void}
      */
     const look = (el, info, state, badge) => {
+        if (info.state === state && info.badge === badge) return;
+
         if (info.state !== state) {
             info.state = state;
             el.classList.toggle("smd-done", state === "done");
@@ -755,6 +764,9 @@ globalThis.SMDCore = (() => {
             info.badge = badge;
             el.textContent = badge; // 文字だけなので textContent で入れます（HTML としては解釈されません）
         }
+
+        // 画面読み上げソフト向けの名前。付けないと、枚数バッジのあるボタンは「2」のような数字だけが読まれます。
+        el.setAttribute("aria-label", badge ? `${el.title} (${badge})` : el.title);
     };
 
     /**
@@ -950,13 +962,60 @@ globalThis.SMDCore = (() => {
          */
         const started = new Set();
 
+        /** いいねが付くのを待つ時間の上限（ミリ秒）。注意書きのメニューを読んでから、いいねする場合もあるので長めにします */
+        const LIKE_TIMEOUT = 30 * 1000;
+
+        /** いいねが付くのを待っている投稿のキー → 待つのをやめる関数 */
+        const pendingLikes = new Map();
+
         /**
-         * いいねのクリックなら、その投稿のまだ保存していないメディアを保存する。
+         * いいねのボタンが押された後、本当にいいねが付くのを待つ。
+         *
+         * 見るのは、押されたボタンのある操作バーの中だけです。利用者がいいねを押したときにだけ、短い間だけ見るので、
+         * スクロール中に要素が使い回されても、勝手に保存が始まることはありません。
+         * adapter.likedButton の無いサイトでは、待たずにすぐ true を返します。
+         *
+         * @param {string} key - 記録のキー
+         * @param {Element} like - 押されたいいねボタン
+         * @returns {Promise<boolean>} いいねが付いたら true。付かないまま時間が過ぎたなどなら false
+         */
+        const whenLiked = (key, like) => {
+            // 同じ投稿でもう一度押されたら、前の分はやめて、待ち直します。
+            pendingLikes.get(key)?.();
+
+            if (!adapter.likedButton) return Promise.resolve(true);
+            const bar = like.closest(adapter.likeBar);
+            if (!bar) return Promise.resolve(false);
+
+            return new Promise((resolve) => {
+                const stop = (result) => {
+                    watcher.disconnect();
+                    clearTimeout(timer);
+                    pendingLikes.delete(key);
+                    stoppers.delete(cancel);
+                    resolve(result);
+                };
+                const cancel = () => stop(false);
+                const watcher = new MutationObserver(() => {
+                    if (bar.querySelector(adapter.likedButton)) stop(true);
+                });
+                const timer = setTimeout(cancel, LIKE_TIMEOUT);
+
+                watcher.observe(bar, {
+                    childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "data-testid"],
+                });
+                pendingLikes.set(key, cancel);
+                stoppers.add(cancel); // 拡張機能とのつながりが切れたら、待つのもやめます
+            });
+        };
+
+        /**
+         * いいねのクリックなら、（いいねが付いたのを確かめてから）その投稿のまだ保存していないメディアを保存する。
          *
          * @param {MouseEvent} e
-         * @returns {void}
+         * @returns {Promise<void>}
          */
-        const onLike = (e) => {
+        const onLike = async (e) => {
             // 「いいねを取り消す」ボタンは別のセレクタなので、いいねを付けたときだけ一致します。
             const like = e.target instanceof Element ? e.target.closest(adapter.likeButton) : null;
             if (!like) return;
@@ -972,11 +1031,16 @@ globalThis.SMDCore = (() => {
             const id = shown > 0 ? adapter.postId(root) : null;
             if (!id) return;
 
+            // 本当にいいねが付くまで待ちます。待っている間に、要素が別の投稿の表示へ使い回されていたら見送ります。
+            // （likedButton の無いサイトでは待ちません。）
+            const key = `${adapter.site}:${id}`;
+            if (!(await whenLiked(key, like))) return;
+            if (!likes || !root.isConnected || adapter.postId(root) !== id) return;
+
             // 画面に出ていない分も含めた総数（拡大表示など）。保存済みかどうかは、この数で判断します。
             const count = adapter.mediaCount ? Math.max(shown, adapter.mediaCount(root) || 0) : shown;
 
             // 保存中か、全件保存済みなら何もしません（ボタンからなら何度でも保存できます）。
-            const key = `${adapter.site}:${id}`;
             const { mask, total, saved } = progressOf(key, count);
             if (started.has(key) || saved >= total) return;
 
@@ -993,7 +1057,8 @@ globalThis.SMDCore = (() => {
             const el = buttonOf(e);
             if (!el) {
                 // ページ上のすべてのクリックが通るので、設定がオフなら何もせずに見送ります。
-                if (likes) onLike(e);
+                // await しないのは、ページ側の処理を待たせないためです。
+                if (likes) onLike(e).catch(() => {});
                 return;
             }
 

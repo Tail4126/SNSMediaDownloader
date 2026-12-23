@@ -29,6 +29,15 @@
     const PHOTO = 'a[data-engagement-action="media"]';
 
     /**
+     * 画像を覆うリンク（新しい作りで、ログインしていないとき）。PHOTO の目印は付かず、次の形になります。
+     *   <div（メディア 1 件）><div inert><img></div><a href="/ユーザー名/status/123/photo/1">…</a></div>
+     * リンクは画像を包まず、画像の上に重なっているだけなので、メディア 1 件は親の <div> とします（mediaContainers 参照）。
+     * 格子の最後の 1 件が動画のときは、静止画と同じ形で並び、リンクの先だけが "/video/4" になります。
+     * inert は、このリンクの直前にある画像の枠に限って見ます（拡大表示のカルーセルの inert は、項目そのものに付きます）。
+     */
+    const COVER = 'div[inert] + a:is([href*="/photo/"], [href*="/video/"])[href*="/status/"]';
+
+    /**
      * 動画の再生欄（新しい作り）。中の再生位置のバーも同じ形なので、入れ子の内側は mediaContainers で取り除きます。
      * aria-label（「動画」）は表示言語で変わるので使いません。
      */
@@ -41,10 +50,11 @@
     const BOXES = `${PHOTO}, ${VIDEO_BOX}, div[data-testid="tweetPhoto"]`;
 
     /**
-     * メディアの要素。新しい作りの GIF は、再生欄の印もリンクも無い <video> だけなので、<video> も探します
+     * メディアの要素。COVER に当てはまるのは画像を覆うリンクで、数えるのはその親です。
+     * 新しい作りの GIF は、再生欄の印もリンクも無い <video> だけなので、<video> も探します
      * （ほかの要素の中にある <video> は、その要素で数えるので飛ばします。mediaContainers 参照）。
      */
-    const MEDIA = `${BOXES}, video`;
+    const MEDIA = `${BOXES}, ${COVER}, video`;
 
     /** 操作バーの中にあるボタン（返信・いいね・いいね取り消し。新旧） */
     const ACTIONS = '[data-engagement-action="reply"], [data-engagement-action="like"], '
@@ -55,6 +65,13 @@
      * 新しい作りは、いいね済みかどうかを aria-pressed で表します（済みなら "true"）。古い作りは testid が別です。
      */
     const LIKE = '[data-engagement-action="like"] button:not([aria-pressed="true"]), [data-testid="like"]';
+
+    /**
+     * いいね済みのボタン（新旧）。いいねのボタンが押された後、本当にいいねが付いたかを確かめるのに使います。
+     * ログインしていないとき（ログインの案内が出るだけ）や、注意書きの付いた投稿（先にメニューが開く）では、
+     * 押しただけではいいねは付きません。
+     */
+    const LIKED = '[data-engagement-action="like"] button[aria-pressed="true"], [data-testid="unlike"]';
 
     /**
      * 投稿のコンテナ（<article>）。新しい作りでは引用された投稿も <article> になり、引用の枠の中に入れ子で
@@ -404,6 +421,9 @@
                 if (el.parentElement?.closest(BOXES)) continue;
                 box = el.parentElement;
                 if (!box) continue;
+            } else if (el.matches(COVER)) {
+                // 画像を覆うリンク（ログインしていないとき）は、画像とリンクの両方を包む親を、メディア 1 件とします。
+                box = el.parentElement;
             }
             if (box.closest(MEDIA_SCOPE) === root) found.push(box);
         }
@@ -581,7 +601,9 @@
         if (video || container.matches(VIDEO_BOX) || container.querySelector(VIDEO_BOX)) return null;
 
         // 新しい作りで、動画が画像のリンク（"/video/1" を開くもの）として並んでいる場合も、同じ理由で諦めます。
-        if (/\/video\/\d/.test(container.getAttribute("href") ?? "")) return null;
+        // リンクは、ログインしていれば要素そのもの（PHOTO）、していなければ要素の中（COVER）にあります。
+        const link = container.matches("a") ? container : container.querySelector(COVER);
+        if (/\/video\/\d/.test(link?.getAttribute("href") ?? "")) return null;
 
         // 静止画は表示用に縮小された URL なので、name=orig で原寸に戻します。
         const src = container.querySelector('img[src*="/media/"]')?.src ?? "";
@@ -668,6 +690,10 @@
 
         /** まだいいねしていないボタンだけに当てはまるので、いいねを付けたときだけ保存します（LIKE 参照） */
         likeButton: LIKE,
+
+        /** 押しただけではいいねが付かないことがあるので、同じ操作バーがいいね済みになってから保存します（LIKED 参照） */
+        likeBar: 'div[role="group"]',
+        likedButton: LIKED,
 
         /**
          * ボタンに関係する要素（メディア・投稿へのリンク・操作バーのボタン）。
