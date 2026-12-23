@@ -223,6 +223,13 @@ globalThis.SMD = (() => {
         niconico: "niconico",
     };
 
+    /**
+     * 本文の中の URL。URL に使える半角の文字が続くところまでを URL とみなします。
+     * 「空白まで」とすると、日本語のように空白を入れずに続けた文（「…/abcです。続きの文」）まで消えてしまうためです。
+     * 「…」は、X が長い URL の表示を省略したときに末尾へ付けるものなので、一緒に取り除きます。
+     */
+    const URL_IN_TEXT = /https?:\/\/[\x21-\x7e\u2026]+/g;
+
     /** 日時が取れなかったときの「全部空文字」の日時変数 */
     const NO_DATE = { yyyy: "", mm: "", dd: "", hh: "", mi: "", ss: "", date: "", time: "", datetime: "" };
 
@@ -278,7 +285,7 @@ globalThis.SMD = (() => {
             user: post.screenName ?? "",
             name: post.name ?? "",
             id: post.postId ?? "",
-            text: (post.text ?? "").replace(/https?:\/\/\S+/g, ""), // 本文中の URL はファイル名に不要
+            text: (post.text ?? "").replace(URL_IN_TEXT, ""), // 本文中の URL はファイル名に不要
 
             dl_date: dl.date,
             dl_datetime: dl.datetime,

@@ -234,6 +234,18 @@
   opacity: 1;
 }
 
+/*
+ * タッチ操作だけの端末など、マウスを乗せる操作ができない環境では、いつも表示しておきます。
+ * 透明でもボタンは押せるので、隠したままだと、画像の右上を触っただけで、見えないボタンを押して保存が始まってしまいます。
+ */
+@media (hover: none)
+{
+  .smd-item-button
+  {
+    opacity: 1;
+  }
+}
+
 .smd-item-button:hover
 {
   background: color-mix(in srgb, var(--smd-accent) 90%, transparent);
@@ -257,6 +269,16 @@
 [data-smd-site = "privatter"] a:has(> .smd-item-button):has(> img.center-block)
 {
   margin-inline: auto;
+}
+
+/*
+ * X の新しい作り（2026 年 12 月ごろから）では、ログインしていないとき、画像の上に投稿を開くリンクが
+ * z-index: 10 で重なっています（sites/x/content.js の COVER）。個別ボタンがその下に隠れると、押しても
+ * リンクのほうが開いてしまうので、リンクより前に出します。
+ */
+[data-smd-site = "x"] div[inert] ~ .smd-item-button
+{
+  z-index: 11;
 }
 
 /*

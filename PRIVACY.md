@@ -1,6 +1,6 @@
 # Privacy Policy / プライバシーポリシー
 
-**Last updated / 最終更新:** 2026-12-17
+**Last updated / 最終更新:** 2026-12-23
 
 > **Note on Language / 言語に関する注記**
 > このポリシーは英語で書いたものが正式版で、日本語訳は参考用です。両者の内容にズレがあった場合は英語版を優先します。
@@ -188,7 +188,8 @@ no form input at all.
 When **Also download when you like a post** is switched on, the Extension additionally listens for
 clicks on the site's like button (on Poipiku, the emoji reaction buttons; on Privatter, the reaction icons under ♡いいね; on Privatter+, the icons in the reaction picker; on Niconico Seiga, the button that adds an illustration to a clip folder) so it knows when to start a save. It only observes: it never
 clicks, cancels, or alters a like, and it cannot see likes you made on another device or before it
-was installed. With the setting off — which is how it ships — the listener does nothing at all.
+was installed. On X, after such a click, it also watches that one post's action bar for up to 30 seconds,
+to check that the like actually registered before saving. With the setting off — which is how it ships — the listener does nothing at all.
 
 **One point deserves to be spelled out.** On X, `sites/x/interceptor.js` runs in the page's own
 JavaScript world and wraps `fetch` and `XMLHttpRequest`, so it observes the *bodies* of responses
@@ -480,6 +481,7 @@ Skeb には「いいね」にあたるボタンが無いので、下のいいね
 **「いいねしたときも同時にダウンロードする」をオンにした場合**は、保存を始めるきっかけを
 知るために、サイトのいいねボタン（ポイピクでは絵文字リアクションのボタン、Privatter では「♡いいね」で開くアイコン、Privatter+ ではリアクションを選ぶ一覧のアイコン、ニコニコ静画ではイラストをクリップ先に追加するボタン）へのクリックも見ます。見るだけです。いいねを代わりに押したり、
 取り消したり、書き換えたりはしません。他の端末で押したいいねや、導入前のいいねも分かりません。
+X では、クリックの後に限り、その投稿の操作バーだけを最大 30 秒見て、本当にいいねが付いたかを確かめてから保存します。
 設定がオフの間（出荷時の状態）は、この待ち受けは何もしません。
 
 **ひとつ、はっきり書いておくべき点があります。** X では `sites/x/interceptor.js` が
